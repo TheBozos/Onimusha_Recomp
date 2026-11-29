@@ -47,7 +47,7 @@ video settings and cheats are stored in `%APPDATA%\Onimusha_Recomp` and survive 
 ## Status
 
 **Playable from start to finish, natively in a window, at 60 frames a second.** The executable and its 98 code overlays
-are recompiled; Capcom's sound driver and Sony's synthesizer run as statically compiled native code; the pre-rendered
+are recompiled; Capcom's sound driver and Sony's synthesizer modules are written natively in C++; the pre-rendered
 rooms, their animated backgrounds and the movies (with their captions) are decoded natively; the characters are drawn
 by the game's own VU1 microprograms translated to C++, with the rooms' depth and their shadows. The whole story has
 been played through by a scripted bot, with the optional Dark Realm, every Fluorite, the post-game unlocks and Oni
@@ -69,6 +69,7 @@ human playthrough's feedback.
 | New Game: the intro and letter movies, then the first room's loading | ✅ |
 | The first room: its cuts (Z buffer + IPU picture), its opening event with voices (ADS streams, the SPU2 interrupt) and subtitles, the HUD | ✅ |
 | Collision's VU0 program (POLYCALC) translated to C++ | ✅ |
+| The sound modules written natively (SNDDRVCD, SDRDRV, MODHSYN, MODMIDI, MODMSIN: every function), threads that sleep resumed from their compiled frames: identical IOP calls and bit-identical audio against the compiled modules on every story state ([docs/NATIVE_SOUND.md](docs/NATIVE_SOUND.md)) | ✅ |
 | POLYCALC written natively (the polygon effects' lighting, projection and facing): bit-exact against the translated program on every call of every story state | ✅ |
 | Native 3D models: the 15 VU1 microprograms translated to C++, the models' VIF1 chains run natively, their GIF packets drawn (Samanosuke, Kaede, the soldiers) | ✅ |
 | The models drawn from the game's own data (vertex arrays, joints, camera, lights, draw state) with the programs' maths in C++: no VIF1, VU1 or GIF for them; identical to the programs on every story state, half the frame time ([docs/NATIVE_3D.md](docs/NATIVE_3D.md)) | ✅ |
@@ -404,7 +405,7 @@ disc files (game/) ──► tools/oni_prepare.py ──► resident ELF + 98 ov
                                            │
    oni_bg.cpp: IPU backgrounds (FFmpeg) ─┐  oni_tex.cpp + oni_sprite.cpp: uploads, ordering table, fades ─┐
    oni_port.cpp: frame boundary, CSR and display sites ──► native renderer, host services ─────────────┤
-   oni_audio.cpp: compiled drivers, the EE service 0x77777779 ──► native mixer         ├─► onimusha.exe
+   oni_audio.cpp + oni_snddrvcd.cpp...: native drivers, EE service ──► native mixer   ├─► onimusha.exe
    generated module registration: overlays by resident identity ──► native dispatch ──┘
 ```
 
@@ -417,9 +418,11 @@ disc files (game/) ──► tools/oni_prepare.py ──► resident ELF + 98 ov
   camera, its lights and draw state) and drawn with the VU1 programs' maths in C++, checked equal to the translated
   programs kick for kick on every story state. The shadows' volumes too: shadow.c's parts read as the game writes them,
   the `shadow` program's projection, facing and clipping in C++.
-- `SNDDRVCD.IRX` and Sony's synthesizer modules are relocated and compiled offline (BozoEngine's `tools/native_irx`);
-  the game binds the driver over SIF RPC as on the console, and the driver's own calls back to the EE are served
-  natively. Pad and card modules are answered at their SDK interfaces.
+- `SNDDRVCD.IRX` and Sony's synthesizer modules are written natively ([docs/NATIVE_SOUND.md](docs/NATIVE_SOUND.md)):
+  each function of the disc's modules replaced by C++ working on the same IOP memory, its calls to libsd and the IOP's
+  services made as the module makes them (the modules are still compiled offline, for `ONI_NATIVE_SOUND=0` and the
+  comparison). The game binds the driver over SIF RPC as on the console, and the driver's own calls back to the EE are
+  served natively. Pad and card modules are answered at their SDK interfaces.
 - The build generates everything automatically and links `onimusha` (window) and `oni-headless`. Game-derived output
   stays in the ignored build directory.
 

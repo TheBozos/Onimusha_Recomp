@@ -3,9 +3,11 @@
 // (CpCall_IOPSndDriver, servers 0x77777777/0x77777778) exactly as on the console's IOP; no IOP is modelled.
 #include "oni_audio_modules.h"
 #include "oni_port.h"
+#include "oni_sound_native.h"
 #include "bozo/libs/libraries.h"
 #include "bozo/state.h"
 #include <cctype>
+#include <cstdlib>
 #include <cstring>
 #include <span>
 #include <stdexcept>
@@ -27,6 +29,10 @@ namespace oni
     {
         sound = std::make_unique<bozo::native::irx::CompiledLibraries>(libraries, kOniAudioHeapStart);
         addOniAudioImages(*sound);
+        // The IOP's clock moves with its timers and the EE, not with the drivers' work (ONI_IOP_WORK_CLOCK=1: as before).
+        if (!std::getenv("ONI_IOP_WORK_CLOCK"))
+            sound->useWorkFreeClock();
+        oni::drivers::bindNativeModules(*sound); // the modules written natively (ONI_NATIVE_SOUND=0: compiled)
         libraries.audioProvider = [](uint64_t cycle) { return sound->advanceTo(cycle); };
         libraries.sif.transfer = [](uint32_t address, const uint8_t *bytes, uint32_t count)
         { sound->writeBuffer(address, bytes, count); };
