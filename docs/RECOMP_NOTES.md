@@ -957,3 +957,24 @@ below 5). Stage 4 room 7, twelve grounds (G+0x93f9 = 0x287229, 0 to 11):
   runtime/oni_polycalc.cpp with bozo/ops_vu0.h's arithmetic in its order: bit-exact against the translated program
   (every register, ACC, Q, I, status, MAC and clip flags) on 3.9 million calls in three fight scenes and every call of
   the 188 story states' 120 frames. About 3 % off a fight's headless time.
+
+## The game's own GIF packets native (2026-11-29)
+
+- Every story state swept for the GIF sends (ONI_DMA_TRACE, 120 frames each): Gifreg_set_dma, Screen_blur_draw,
+  Spr_draw and Bg_disp's two in every state; scroll_disp (the cuts' rain and mist) in 28, oniGsMoveImage (Sprite_sp)
+  in 7, StencilMapPolygon's sceDmaSendN (stage 3's pond) in 19, Esp_sp_draw in 18 (add_scr_efc's packets in all of
+  them, esp_sp00's in 14; no other effect builder's in the story windows), and Md_draw_semi's own channel 2 chain (not a
+  sceDmaSend) wherever a model has semi-transparent parts.
+- scroll_disp_sub01 (scr_set_w's builder for every entry but the end marker): an A+D set-up (ALPHA_2, TEXA, ZBUF_2), then
+  REGLIST strips (PRIM, TEX0_2, then RGBAQ, UV, XYZ2 for four corners); layers 0-1 taken away (ALPHA 0x42, FIX 0x18),
+  4-7 added (0x48, FIX 8), each six strips of 128 pixels whose top bends by (x - bottom + 4 layer)^2 >> shift. It moves
+  timer and pos_x as it builds, so the native reading uses the moved positions at the send.
+- add_scr_efc and esp_sp00 fill the same array (Get_esp_sp_prims): an A+D tag and six writes, then a REGLIST tag
+  (NREG 4: UV, XYZF2, UV, XYZF2; descriptor 4 is XYZF2: the fog byte is the position's, not the GS's).
+- Md_draw_semi's chain is A+D only: segments of a CNT tag, an A+D tag of qwc - 1 writes and the writes (pCalcPolygon
+  fills each point's RGBAQ with Q, ST and XYZ2 / XYZ3); the last segment's tag END, its A+D tag EOP.
+- A native send must end with the packet's flush: without it its kicks stayed in the batch while the 2D drew, and the
+  light shafts and effects came out in the wrong order (the kick comparison cannot see it; the captures did).
+- ONI_NATIVE_GIF=compare over the 188 story states: 126,821 sends, 19.5 million kicks, every one identical, and the
+  registers each send leaves identical. Captures of six scenes identical (one pixel that flips between runs of the same
+  mode apart). The GIF work is about 0.05 ms a frame either way; a fight's frame time unchanged (within its noise).

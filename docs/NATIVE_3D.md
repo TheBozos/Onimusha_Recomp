@@ -87,3 +87,31 @@ the last three vertices) and tested for facing (its screen winding against the s
 arithmetic in the program's order: no pairs, pipelines or microcode. `ONI_POLYCALC_COMPARE=1` runs the translated
 program beside it on every call and compares the whole VU0 state (registers, ACC, Q, I, status, MAC, clip):
 identical on every call of every story state. `ONI_POLYCALC=0` keeps the translated program.
+
+## The game's own GIF packets
+
+Besides the models, the game builds GS packets itself and sends them to the GIF (sceDmaSend, sceDmaSendN, and
+Md_draw_semi's own channel 2 chain). Each is now read natively at its send, from the structures the game drew it from,
+in `runtime/oni_gsnative.cpp`: a list of register writes in the packet's order, which `runtime/oni_vu1.cpp` applies to
+the same GS state (no GIF tags parsed, no PACKED or REGLIST unpacking). By the send's return address:
+
+| Send | Read from |
+| --- | --- |
+| Spr_draw (the ordering table's sprites) | Spr_queue: each sprite's attribute, colour, UVs, corners and TEX0 |
+| Screen_blur_draw | the blur state (G+0x48ac) and the display buffer drawn into |
+| Gifreg_set_dma (main's and Game_reset's set-up) | its caller's table of (value, register) |
+| scroll_disp (the cuts' rain and mist layers) | the cut's scr_set_w entry and the layers' positions: six bent strips a layer, as scroll_disp_sub01 makes them |
+| oniGsMoveImage (Sprite_sp's moving pictures) | its 13 arguments: BITBLTBUF, TRXPOS, TRXREG, TRXDIR 2 |
+| Esp_sp_draw (the effects: add_scr_efc's dust and drops, esp_sp00's sparks and blood) | the effect's sprite array (Get_esp_sp_prims): six register writes, then each sprite's UV and XYZF2 pairs |
+| StencilMapPolygon (stage 3's pond: the background movie through the cut's polygons) | TRANS_DATA: its nine register writes, the strip's PRIM, each point's STQ or UV, colour and position |
+| Md_draw_semi / Md_draw_semi_l (the models' semi-transparent parts: hair...) | its list of register writes (each point's RGBAQ, ST and XYZ2 or XYZ3 from pCalcPolygon), walked by its own links |
+
+A send whose structures are not as expected (an effect array of another layout, a scroll entry with the other builder)
+is drawn from its packet as before. The background's own sends (Bg_disp) are drawn by the native background.
+
+- `ONI_NATIVE_GIF=compare`: each send read natively on a copy of the GS state (nothing drawn, its kicks recorded), then
+  drawn from its packet: the two compared kick by kick (position, fog, ADC, colour, STQ, UV, PRIM, TEX0, ALPHA, TEST,
+  ZBUF, FRAME) and the registers each leaves (`registers differ after`).
+- `ONI_NATIVE_GIF=0`: every send from its packet. `ONI_DMA_TRACE=1`: every send, its channel, tag and caller.
+
+Every send of the 188 story states compared so: 126,821 sends, 19.5 million kicks, all identical.

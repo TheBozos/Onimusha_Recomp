@@ -97,9 +97,17 @@ namespace oni::vu1
         std::vector<PendingDraw> g_pending;
         void waitForWorker(); // (below: the chains' thread)
 
+        bool g_noDraw = false; // (the GIF comparison) the native side's kicks recorded, nothing drawn
+
         void flush()
         {
             Gs &gs = g_gs;
+            if (g_noDraw) // (the comparison's native run: nothing handed on; the state is restored after it)
+            {
+                gs.batch.clear();
+                gs.batchOpen = false;
+                return;
+            }
             if (gs.batchOpen && !gs.batch.empty() && !gs.skip)
             {
                 // SCISSOR: x as it is, the field's lines doubled to the frame's (an event's cinema bars are outside it).
@@ -385,6 +393,9 @@ namespace oni::vu1
             float s, t, q;
             uint32_t rgba;
             uint32_t prim = 0;
+            // (the GIF comparison) the draw state the kick is drawn with: its context's TEX0, ALPHA, TEST, ZBUF, FRAME; UV
+            uint64_t tex0 = 0, alpha = 0, test = 0, zbuf = 0, frame = 0;
+            uint32_t uv = 0;
         };
         std::vector<Kick> *g_record = nullptr;
 
@@ -393,7 +404,13 @@ namespace oni::vu1
         {
             Gs &gs = g_gs;
             if (g_record)
-                g_record->push_back({x, y, z, fog, adc, gs.s, gs.t, gs.q, gs.rgba, static_cast<uint32_t>(gs.prim)});
+            {
+                const int c = (gs.prim >> 9) & 1;
+                g_record->push_back({x, y, z, fog, adc, gs.s, gs.t, gs.q, gs.rgba, static_cast<uint32_t>(gs.prim), gs.tex0[c], gs.alpha[c],
+                                     gs.test[c], gs.zbuf[c], gs.frame[c], gs.uv});
+            }
+            if (g_noDraw)
+                return; // (the comparison's native run: recorded only; the GS's state is restored after it)
             GsVertex v{static_cast<float>(x) / 16.0f, static_cast<float>(y) / 16.0f, static_cast<float>(z), gs.s, gs.t, gs.q,
                        static_cast<float>(gs.uv & 0x3fff) / 16.0f, static_cast<float>((gs.uv >> 16) & 0x3fff) / 16.0f,
                        static_cast<float>(fog), gs.rgba};
@@ -482,6 +499,7 @@ namespace oni::vu1
             case 0x01: gs.rgba = static_cast<uint32_t>(value); { uint32_t q = static_cast<uint32_t>(value >> 32); std::memcpy(&gs.q, &q, 4); } break;
             case 0x02: { uint32_t s = static_cast<uint32_t>(value), t = static_cast<uint32_t>(value >> 32); std::memcpy(&gs.s, &s, 4); std::memcpy(&gs.t, &t, 4); } break;
             case 0x03: gs.uv = static_cast<uint32_t>(value); break;
+            case 0x101: gs.rgba = static_cast<uint32_t>(value); break; // (native reading: a PACKED RGBAQ, which keeps Q)
             case 0x04: kickVertex(value & 0xffff, (value >> 16) & 0xffff, (value >> 32) & 0xffffff, (value >> 56) & 0xff, false); break;
             case 0x05: kickVertex(value & 0xffff, (value >> 16) & 0xffff, static_cast<uint32_t>(value >> 32), gs.fog, false); break;
             case 0x06: gs.tex0[0] = value; break;
@@ -1109,6 +1127,7 @@ namespace oni::vu1
             PendingDraw draw;
             std::shared_ptr<NativeModel> model;
             std::shared_ptr<NativeShadow> shadow; // (Kind::Shadow)
+            std::shared_ptr<std::vector<oni::native3d::GsOp>> ops; // (Kind::Gif) the send read natively
         };
 
         // A packet of the game's A+D blocks (its frame, object and group environments) applied to the GS state.
@@ -1217,6 +1236,48 @@ namespace oni::vu1
                         kickVertex(op.x, op.y, op.z, op.fog, op.adc);
                 }
             }
+        }
+
+        // (ONI_NATIVE_GIF=compare) A send's packet against its native reading: every kick and its draw state.
+        struct GifCompare
+        {
+            uint64_t sends = 0, same = 0, kicks = 0, differ = 0, printed = 0, stateDiffer = 0;
+        } g_gifCompare;
+        void compareGif(const std::vector<Kick> &packet, const std::vector<Kick> &native, uint32_t tag)
+        {
+            GifCompare &c = g_gifCompare;
+            ++c.sends;
+            bool all = packet.size() == native.size();
+            if (!all && c.printed++ < 8)
+                std::printf("[oni:gifnative] send %x: %zu kicks by the packet, %zu natively\n", tag, packet.size(), native.size());
+            for (size_t i = 0; i < std::min(packet.size(), native.size()); ++i)
+            {
+                const Kick &a = packet[i], &b = native[i];
+                ++c.kicks;
+                const bool same = a.x == b.x && a.y == b.y && a.z == b.z && a.fog == b.fog && a.adc == b.adc && a.rgba == b.rgba &&
+                                  a.prim == b.prim && a.tex0 == b.tex0 && a.alpha == b.alpha && a.test == b.test && a.zbuf == b.zbuf &&
+                                  a.frame == b.frame && a.uv == b.uv && std::memcmp(&a.s, &b.s, 12) == 0;
+                if (!same)
+                {
+                    all = false;
+                    ++c.differ;
+                    if (c.printed++ < 8)
+                        std::printf("[oni:gifnative] send %x kick %zu: packet %x,%x,%x rgba %08x prim %x tex0 %llx alpha %llx test %llx zbuf %llx uv %x"
+                                    " / native %x,%x,%x rgba %08x prim %x tex0 %llx alpha %llx test %llx zbuf %llx uv %x\n",
+                                    tag, i, a.x, a.y, a.z, a.rgba, a.prim, (unsigned long long)a.tex0, (unsigned long long)a.alpha,
+                                    (unsigned long long)a.test, (unsigned long long)a.zbuf, a.uv, b.x, b.y, b.z, b.rgba, b.prim,
+                                    (unsigned long long)b.tex0, (unsigned long long)b.alpha, (unsigned long long)b.test,
+                                    (unsigned long long)b.zbuf, b.uv);
+                    if (c.printed <= 8)
+                        std::printf("[oni:gifnative]   fog %x/%x adc %d/%d frame %llx/%llx stq %08x %08x %08x / %08x %08x %08x\n", a.fog,
+                                    b.fog, a.adc, b.adc, (unsigned long long)a.frame, (unsigned long long)b.frame,
+                                    *reinterpret_cast<const uint32_t *>(&a.s), *reinterpret_cast<const uint32_t *>(&a.t),
+                                    *reinterpret_cast<const uint32_t *>(&a.q), *reinterpret_cast<const uint32_t *>(&b.s),
+                                    *reinterpret_cast<const uint32_t *>(&b.t), *reinterpret_cast<const uint32_t *>(&b.q));
+                }
+            }
+            if (all)
+                ++c.same;
         }
 
         // (ONI_NATIVE3D=compare) The two paths' kicks against each other.
@@ -1348,6 +1409,50 @@ namespace oni::vu1
                 flush();
                 g_chainNs += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
             }
+            else if (job.ops)
+            {
+                auto apply = [&] {
+                    g_source = "native gif";
+                    for (const oni::native3d::GsOp &op : *job.ops)
+                        writeRegister(op.reg, op.value);
+                };
+                if (job.stream.empty())
+                {
+                    apply();
+                    flush(); // (as the packet's stream ends: its kicks drawn before what follows)
+                }
+                else
+                {
+                    // The comparison: the native writes on a copy of the GS's state (nothing drawn), then the packet.
+                    std::vector<Kick> native, packet;
+                    const Gs saved = g_gs;
+                    g_noDraw = true;
+                    g_record = &native;
+                    apply();
+                    g_record = nullptr;
+                    g_noDraw = false;
+                    const Gs afterNative = g_gs;
+                    g_gs = saved;
+                    g_record = &packet;
+                    gifStream(job.tag, job.stream);
+                    g_record = nullptr;
+                    compareGif(packet, native, job.tag);
+                    // The registers both leave (a send of register writes alone kicks nothing).
+                    const Gs &a = g_gs, &b = afterNative;
+                    const bool same = a.prim == b.prim && std::memcmp(a.tex0, b.tex0, sizeof a.tex0) == 0 &&
+                                      std::memcmp(a.tex1, b.tex1, sizeof a.tex1) == 0 && std::memcmp(a.clamp, b.clamp, sizeof a.clamp) == 0 &&
+                                      std::memcmp(a.alpha, b.alpha, sizeof a.alpha) == 0 && std::memcmp(a.test, b.test, sizeof a.test) == 0 &&
+                                      std::memcmp(a.zbuf, b.zbuf, sizeof a.zbuf) == 0 && std::memcmp(a.frame, b.frame, sizeof a.frame) == 0 &&
+                                      std::memcmp(a.scissor, b.scissor, sizeof a.scissor) == 0 && a.fogcol == b.fogcol && a.texa == b.texa &&
+                                      a.rgba == b.rgba && a.uv == b.uv && a.fog == b.fog;
+                    if (!same)
+                    {
+                        ++g_gifCompare.stateDiffer;
+                        if (g_gifCompare.printed++ < 8)
+                            std::printf("[oni:gifnative] send %x: the GS's registers differ after it\n", job.tag);
+                    }
+                }
+            }
             else
                 gifStream(job.tag, job.stream);
         }
@@ -1478,8 +1583,35 @@ namespace oni::vu1
         g_pending.clear();
     }
 
-    void runGifChain(uint8_t *ram, uint8_t *scratchpad, uint32_t tag)
+    namespace
     {
+        // ONI_NATIVE_GIF: 1 a send read natively drawn from that reading (the default), 0 from its packet, compare both.
+        int nativeGifMode()
+        {
+            static const int mode = []
+            {
+                const char *e = std::getenv("ONI_NATIVE_GIF");
+                return !e ? 1 : std::strcmp(e, "compare") == 0 ? 2 : *e == '0' ? 0 : 1;
+            }();
+            return mode;
+        }
+    } // namespace
+
+    void runGifChain(uint8_t *ram, uint8_t *scratchpad, uint32_t tag, std::vector<oni::native3d::GsOp> *native)
+    {
+        const int mode = nativeGifMode();
+        std::shared_ptr<std::vector<oni::native3d::GsOp>> ops;
+        if (native && mode)
+            ops = std::make_shared<std::vector<oni::native3d::GsOp>>(std::move(*native));
+        if (ops && mode == 1)
+        {
+            Job job;
+            job.kind = Job::Kind::Gif;
+            job.tag = tag;
+            job.ops = std::move(ops);
+            submit(std::move(job));
+            return;
+        }
         // A source chain to the GIF (PATH3, no TTE): the tags' data as one GIF stream.
         std::vector<uint8_t> stream;
         auto take = [&](uint32_t address, uint32_t qwc)
@@ -1515,6 +1647,7 @@ namespace oni::vu1
         job.kind = Job::Kind::Gif;
         job.tag = tag;
         job.stream = std::move(stream);
+        job.ops = std::move(ops); // (the comparison)
         submit(std::move(job));
     }
 
@@ -1527,9 +1660,23 @@ namespace oni::vu1
         submit(std::move(job));
     }
 
-    void runGifData(uint8_t *ram, uint8_t *scratchpad, uint32_t address, uint32_t qwc)
+    void runGifData(uint8_t *ram, uint8_t *scratchpad, uint32_t address, uint32_t qwc, std::vector<oni::native3d::GsOp> *native)
     {
-        // A normal-mode transfer to the GIF (sceDmaSendN): qwc quadwords from address, one GIF stream.
+        // A normal-mode transfer to the GIF (sceDmaSendN): qwc quadwords from address, one GIF stream; or its native
+        // reading (as runGifChain's).
+        const int mode = nativeGifMode();
+        std::shared_ptr<std::vector<oni::native3d::GsOp>> ops;
+        if (native && mode)
+            ops = std::make_shared<std::vector<oni::native3d::GsOp>>(std::move(*native));
+        if (ops && mode == 1)
+        {
+            Job job;
+            job.kind = Job::Kind::Gif;
+            job.tag = address;
+            job.ops = std::move(ops);
+            submit(std::move(job));
+            return;
+        }
         std::vector<uint8_t> stream;
         stream.reserve(static_cast<size_t>(qwc) * 16u);
         for (uint32_t k = 0; k < qwc; ++k)
@@ -1542,6 +1689,7 @@ namespace oni::vu1
         job.kind = Job::Kind::Gif;
         job.tag = address;
         job.stream = std::move(stream);
+        job.ops = std::move(ops); // (the comparison)
         submit(std::move(job));
     }
 
@@ -1872,6 +2020,10 @@ namespace oni::vu1
                             (unsigned long long)g_compare.batches, (unsigned long long)g_compare.vertices,
                             (unsigned long long)g_compare.xyz, (unsigned long long)g_compare.adc,
                             (unsigned long long)g_compare.rgba, (unsigned long long)g_compare.stq);
+        if (g_gifCompare.sends)
+            std::printf("[oni:gifnative] sends %llu, the same %llu; kicks %llu, differ %llu; registers differ after %llu\n",
+                        (unsigned long long)g_gifCompare.sends, (unsigned long long)g_gifCompare.same, (unsigned long long)g_gifCompare.kicks,
+                        (unsigned long long)g_gifCompare.differ, (unsigned long long)g_gifCompare.stateDiffer);
         if (g_modelCompare.models)
             std::printf("[oni:native3d] shadow fans %llu\n", (unsigned long long)g_shadowFans);
         if (g_modelCompare.models)

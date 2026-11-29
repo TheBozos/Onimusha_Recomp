@@ -4,6 +4,7 @@
 // tools/oni_overrides_list.py (a "native 0xADDR" external): the instruction is replaced by this handler, inline.
 #include "oni_port.h"
 #include "bozo/ee/dispatcher.h"
+#include "oni_gsnative.h"
 #include "oni_render.h"
 #include "oni_vu1.h"
 
@@ -81,8 +82,13 @@ namespace oni
                 return true;
             case 0x0018df34u: // native site: Md_draw_semi, D2_CHCR start
             case 0x0018e4f4u: // native site: Md_draw_semi_l, D2_CHCR start
-                oni::vu1::runGifChain(ram, bozo::port::scratchpad(rt), g_semiTag);
+            {
+                // Its list of register writes read natively (runtime/oni_gsnative.cpp), the chain as before otherwise.
+                std::vector<oni::native3d::GsOp> native;
+                const bool read = oni::gsnative::registerChain(ram, g_semiTag, native);
+                oni::vu1::runGifChain(ram, bozo::port::scratchpad(rt), g_semiTag, read ? &native : nullptr);
                 return true;
+            }
             case 0x0018deecu: // native site: Md_draw_semi, D2_QWC
             case 0x0018def4u: // native site: Md_draw_semi, D2_MADR
             case 0x0018defcu: // native site: Md_draw_semi, D2_ASR0
