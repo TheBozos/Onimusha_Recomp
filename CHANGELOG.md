@@ -6,6 +6,7 @@ All notable changes for players. The format follows [Keep a Changelog](https://k
 
 ### Changed
 - The 3D models and the characters' shadows are drawn natively from the game's own data instead of by emulating the PS2's vector unit: the same picture, about half the frame time.
+- The last vector-unit program the game runs on the CPU side (POLYCALC, for the sword trails and other polygon effects) is native too.
 
 ## [0.2.0] - 2026-11-27
 

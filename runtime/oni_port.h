@@ -20,4 +20,6 @@ namespace oni
     void installState(bozo::state::Sections &sections);
     // The VU0 microprogram by entry (generated: tools/oni_vu0_gen.py).
     void installVu0(bozo::port::Registry &registry);
+    // POLYCALC written natively (runtime/oni_polycalc.cpp), over the translated one installVu0 registered.
+    void installPolycalc(bozo::port::Registry &registry);
 } // namespace oni

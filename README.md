@@ -69,6 +69,7 @@ human playthrough's feedback.
 | New Game: the intro and letter movies, then the first room's loading | ✅ |
 | The first room: its cuts (Z buffer + IPU picture), its opening event with voices (ADS streams, the SPU2 interrupt) and subtitles, the HUD | ✅ |
 | Collision's VU0 program (POLYCALC) translated to C++ | ✅ |
+| POLYCALC written natively (the polygon effects' lighting, projection and facing): bit-exact against the translated program on every call of every story state | ✅ |
 | Native 3D models: the 15 VU1 microprograms translated to C++, the models' VIF1 chains run natively, their GIF packets drawn (Samanosuke, Kaede, the soldiers) | ✅ |
 | The models drawn from the game's own data (vertex arrays, joints, camera, lights, draw state) with the programs' maths in C++: no VIF1, VU1 or GIF for them; identical to the programs on every story state, half the frame time ([docs/NATIVE_3D.md](docs/NATIVE_3D.md)) | ✅ |
 | The shadows' volumes drawn natively too (shadow.c's parts read as the game writes them, the `shadow` program's clipping in C++): every story state identical, clipped triangles included | ✅ |

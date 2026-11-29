@@ -121,6 +121,7 @@ namespace oni
         r.registerFunction(0x101868, swapBuffers); // sceGsSwapDBuffDc
         oni::render::install(r);
         installVu0(r);
+        installPolycalc(r); // (oni_polycalc.cpp: the program written natively)
         r.nativeGraphics(&nativeInstruction);
     }
 } // namespace oni
