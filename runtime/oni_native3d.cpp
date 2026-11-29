@@ -68,7 +68,9 @@ namespace oni::native3d
 
         // The vertices of a batch: `in` gives each one's inputs and a matrix by its VU1 address; GS words to `out`.
         template <class In>
-        void vertices(const Program &program, const Constants &k, const In &in, uint32_t n, uint32_t &clip, uint32_t *out)
+        // recent: the screen positions of the last two vertices (the back-face programs keep them in VU1 1020 and 1021).
+        void vertices(const Program &program, const Constants &k, const In &in, uint32_t n, uint32_t &clip, V4 *recent,
+                      uint32_t *out)
         {
             const Skin skin = program.skin;
             M4 clipM = k.clip, screen = k.screen, lightDir = k.lightDir;
@@ -122,7 +124,18 @@ namespace oni::native3d
                 const V4 s = apply(screen, p.x, p.y, p.z, 1.0f);
                 const float q = 1.0f / s.w;
                 clip = ((clip << 6) | clipFlags(apply(clipM, p.x, p.y, p.z, 1.0f))) & 0xffffffu;
-                const bool adc = (program.clipping && (clip & 0x3ffffu)) || (w[3] & 0xffff);
+                bool adc = (program.clipping && (clip & 0x3ffffu)) || (w[3] & 0xffff);
+                if (program.backCull)
+                {
+                    // The winding of (P-2, P-1, P) on the screen against the strip's parity (the vertex's status): a back
+                    // face ends no triangle.
+                    const V4 here = mul(s, q);
+                    const V4 d1 = add(recent[0], mul(here, -1.0f)), d2 = add(recent[1], mul(here, -1.0f));
+                    const bool negative = d1.x * d2.y - d1.y * d2.x < 0.0f;
+                    adc = adc || (mats[0] ? negative : !negative);
+                    recent[1] = recent[0];
+                    recent[0] = here;
+                }
 
                 uint32_t *o = out + 12 * v;
                 V4 stq = mul(V4{static_cast<float>(uv[0]) / 16.0f * uvScale, static_cast<float>(uv[1]) / 16.0f * uvScale, 1.0f, 0.0f}, q);
@@ -239,6 +252,9 @@ namespace oni::native3d
             {"1mat_cl", {Skin::Object, true}},          {"1mat_nc", {Skin::Object, false}},
             {"wld_cl", {Skin::World, true}},            {"wld_nc", {Skin::World, false}},
             {"texmap", {Skin::Weighted, true, false, true}},
+            {"bc_cl", {Skin::Weighted, true, false, false, true}},
+            // (wld_bcl reads its history and the strip's parity at other pipeline offsets, its first vertex differently; spe
+            // lights specularly: neither in any saved state, both left to their programs.)
         };
         for (const auto &p : kPrograms)
             if (std::strcmp(p.name, name) == 0)
@@ -257,12 +273,13 @@ namespace oni::native3d
         at = (top + 2 + 5 * n) & 0x3ffu;
         out.assign(4 * (1 + 3 * n), 0);
         std::memcpy(out.data(), mem + ((top & 0x3ffu) << 4), 16);
-        vertices(program, k, VuMemory{mem, top + 2}, n, clip, out.data() + 4);
+        V4 recent[2] = {vec(mem, 1020), vec(mem, 1021)};
+        vertices(program, k, VuMemory{mem, top + 2}, n, clip, recent, out.data() + 4);
     }
 
-    void drawBatch(const Program &program, const Constants &k, const Batch &b, uint32_t &clip, uint32_t *out)
+    void drawBatch(const Program &program, const Constants &k, const Batch &b, uint32_t &clip, V4 *recent, uint32_t *out)
     {
-        vertices(program, k, Arrays{b, k}, b.count, clip, out);
+        vertices(program, k, Arrays{b, k}, b.count, clip, recent, out);
     }
 
     // The shadows' volumes: the program "shadow" (a part a batch). Its constants: 0-3 the screen matrix S, 4-7 the clip

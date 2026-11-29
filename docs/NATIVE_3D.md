@@ -41,9 +41,10 @@ STQ = (u / 16 / 255, v / 16 / 255, 1) q; ADC when the vertex starts a strip or (
 | 100_clz / 100_ncz | p.y clamped at 0 | yes | stage 5 (clz) |
 | 1mat_cl / 1mat_nc | one matrix for the part, folded into Wc, Ws, Lv (no Lv offset) | yes | everywhere |
 | wld_cl / wld_nc | no matrix (world positions) | yes | stage 5 (cl), cloth |
-| texmap | STQ from p + 20 n through Ws, with p's 1/w | yes | not seen |
-| bc_cl, wld_bcl | back faces culled (MAC flags) | not yet: the program runs | not seen |
-| spe | specular | not yet: the program runs | not seen |
+| texmap | STQ from p + 20 n through Ws, with p's 1/w | yes | stage 4 (k400c) |
+| bc_cl | std, back faces culled: the screen winding of (P-2, P-1, P) (VU1 1020, 1021 keep the last two) against the vertex's status (the strip's parity) | yes (checked by forcing a Vu_type) | not seen |
+| wld_bcl | wld, back faces culled, its history and parity read at other pipeline offsets | no: the program runs | not seen |
+| spe | specular lighting | no: the program runs | not seen |
 | shadow | the shadows' volumes (below) | yes | everywhere |
 
 ## The shadows

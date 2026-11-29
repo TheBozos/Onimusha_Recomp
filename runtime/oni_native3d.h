@@ -23,6 +23,7 @@ namespace oni::native3d
         bool clipping;
         bool clampY = false;
         bool envMap = false;
+        bool backCull = false; // (bc_cl, wld_bcl) a back face ends no triangle
     };
     // The program a Vu1mc image's name stands for (std_cl, 100_nc, ...); nullptr for one not native yet.
     const Program *program(const char *name);
@@ -56,7 +57,8 @@ namespace oni::native3d
     };
     // The batch drawn: STQ, RGBA, XYZF2 (12 words) a vertex into `out`, as the program's GIF packet carries them; clip:
     // the clip flags of the vertices so far (the program's: kept from batch to batch).
-    void drawBatch(const Program &program, const Constants &k, const Batch &b, uint32_t &clip, uint32_t *out);
+    // recent: the screen positions of the last two vertices (kept from batch to batch, as VU1 keeps them).
+    void drawBatch(const Program &program, const Constants &k, const Batch &b, uint32_t &clip, V4 *recent, uint32_t *out);
 
     // The same from VU1's memory as VIF1 left it before the program's MSCNT (top: the batch's buffer): the comparison with
     // the translated programs (ONI_NATIVE3D_COMPARE=1). The packet with its tag into `out`, its qword address into `at`.

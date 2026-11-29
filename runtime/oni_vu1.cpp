@@ -1075,6 +1075,7 @@ namespace oni::vu1
             std::string desc; // (the comparison) what was gathered
         };
         uint32_t g_nativeClip = 0; // the clip flags of the last vertices (the programs': kept from part to part)
+        oni::native3d::V4 g_nativeRecent[2] = {}; // the last two vertices' screen positions (the back-face programs')
 
         // The shadows' two chains (shadow.c), read natively: SHADOW_VIF1DMA_TAG's (the GS's setup, the program's 17
         // constants; the program itself is not needed) and Pd's (the GS's setup, each part's volume, the stencil's draw).
@@ -1151,7 +1152,7 @@ namespace oni::vu1
                         b.positions = g.positions.data() + 16 * first, b.normals = g.normals.data() + 12 * first;
                         b.uvs = g.uvs.data() + 4 * first, b.mats = g.mats.data() + 4 * first, b.weights = g.weights.data() + 2 * first;
                         words.resize(12 * b.count);
-                        oni::native3d::drawBatch(*o.program, k, b, g_nativeClip, words.data());
+                        oni::native3d::drawBatch(*o.program, k, b, g_nativeClip, g_nativeRecent, words.data());
                         Gs &gs = g_gs;
                         for (uint32_t v = 0; v < b.count; ++v)
                         {
