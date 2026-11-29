@@ -5,6 +5,7 @@
 // (DIRECT) into the frame's draws: screen-space triangles with the GS's Z, Q and the draw state the packet sets.
 #include "oni_vu1.h"
 
+#include "oni_native3d.h"
 #include "oni_render.h"
 #include "oni_tex.h"
 #include "bozo/app/profiler.h"
@@ -21,6 +22,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <map>
+#include <string>
 #include <set>
 #include <vector>
 
@@ -375,10 +377,22 @@ namespace oni::vu1
             ++gs.triangles;
         }
 
+        // (ONI_NATIVE3D=compare) The vertices a chain kicks, recorded: the program's and the native path's.
+        struct Kick
+        {
+            uint32_t x, y, z, fog;
+            bool adc;
+            float s, t, q;
+            uint32_t rgba;
+        };
+        std::vector<Kick> *g_record = nullptr;
+
         // A vertex kick (XYZ2 / XYZF2): the primitive assembled as the GS does; adc: XYZ's ADC bit (queued, no draw).
         void kickVertex(uint32_t x, uint32_t y, uint32_t z, uint32_t fog, bool adc)
         {
             Gs &gs = g_gs;
+            if (g_record)
+                g_record->push_back({x, y, z, fog, adc, gs.s, gs.t, gs.q, gs.rgba});
             GsVertex v{static_cast<float>(x) / 16.0f, static_cast<float>(y) / 16.0f, static_cast<float>(z), gs.s, gs.t, gs.q,
                        static_cast<float>(gs.uv & 0x3fff) / 16.0f, static_cast<float>((gs.uv >> 16) & 0x3fff) / 16.0f,
                        static_cast<float>(fog), gs.rgba};
@@ -671,6 +685,55 @@ namespace oni::vu1
             g_kickNs += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
         }
 
+        // The native maths against the program's packet (ONI_NATIVE3D_COMPARE).
+        struct CompareStats
+        {
+            uint64_t batches = 0, vertices = 0, xyz = 0, adc = 0, rgba = 0, stq = 0, printed = 0;
+        } g_compare;
+        std::map<std::string, uint64_t> g_runs; // (ONI_NATIVE3D_COMPARE: each program's runs)
+        // (ONI_NATIVE3D_COMPARE: each queued model tag's OCW, from Md_draw_entry_clip; the chain being run's.)
+        std::map<uint32_t, uint32_t> g_models;
+        uint32_t g_ocw = 0;
+        void compareBatch(const char *name, const uint8_t *before, uint32_t top, uint32_t clip, const uint8_t *after)
+        {
+            std::vector<uint32_t> out;
+            uint32_t at = 0;
+            oni::native3d::modelBatch(*oni::native3d::program(name), before, top, clip, out, at);
+            CompareStats &c = g_compare;
+            ++c.batches;
+            const uint32_t n = static_cast<uint32_t>(out.size() / 4 - 1) / 3;
+            // A vertex in no drawn triangle (ADC on it and on the next two: the guard band's outside, where 1/w magnifies
+            // the rounding) is not compared but for its ADC.
+            auto adcAt = [&](uint32_t k) { return k >= n || (out[4 * (1 + 3 * k) + 11] & 0x8000u) != 0; };
+            for (uint32_t k = 0; k < n; ++k)
+            {
+                const uint32_t *e = out.data() + 4 * (1 + 3 * k);
+                const bool hidden = adcAt(k) && adcAt(k + 1) && adcAt(k + 2);
+                uint32_t g[12];
+                for (int r = 0; r < 3; ++r)
+                    std::memcpy(g + 4 * r, after + (((at + 1 + 3 * k + r) & 0x3ffu) << 4), 16);
+                ++c.vertices;
+                bool bad = false;
+                auto f = [](uint32_t b) { float x; std::memcpy(&x, &b, 4); return x; };
+                for (int i = 0; i < 3 && !hidden; ++i)
+                    if (std::abs(f(e[i]) - f(g[i])) > 1e-4f * std::max(1.0f, std::abs(f(g[i])))) { ++c.stq; bad = true; break; }
+                for (int i = 4; i < 7; ++i)
+                    if (std::abs(static_cast<int32_t>(e[i]) - static_cast<int32_t>(g[i])) > 1) { ++c.rgba; bad = true; break; }
+                if ((e[7] & 0xff) != (g[7] & 0xff)) { ++c.rgba; bad = true; }
+                for (int i = 8; i < 11 && !hidden; ++i)
+                    if (std::abs(static_cast<int32_t>(e[i]) - static_cast<int32_t>(g[i])) > 2) { ++c.xyz; bad = true; break; }
+                if ((e[11] & 0xffff) != (g[11] & 0xffff)) { ++c.adc; bad = true; }
+                if (bad && c.printed++ < 12)
+                {
+                    std::printf("[oni:native3d] %s top %x vertex %u/%u:\n  native", name, top, k, n);
+                    for (int i = 0; i < 12; ++i) std::printf(" %08x", e[i]);
+                    std::printf("\n  vu1   ");
+                    for (int i = 0; i < 12; ++i) std::printf(" %08x", g[i]);
+                    std::printf("\n");
+                }
+            }
+        }
+
         void run(Vif &v, uint32_t pc)
         {
             // MSCAL / MSCNT: the double buffer swaps, ITOP latched.
@@ -696,8 +759,20 @@ namespace oni::vu1
             io.top = v.top;
             io.itop = v.itop;
             io.kick = kick;
+            // ONI_NATIVE3D_COMPARE=1: each batch of the programs oni_native3d.cpp has, also computed natively from the
+            // same memory and compared with what the program wrote (a diagnostic of the native maths).
+            static const bool compare = std::getenv("ONI_NATIVE3D_COMPARE") != nullptr;
+            const bool cmp = compare && oni::native3d::program(v.program->name) && pc != 0;
+            if (compare)
+                ++g_runs[v.program->name];
+            std::vector<uint8_t> before;
+            uint32_t clipBefore = 0;
+            if (cmp)
+                before.assign(v.mem, v.mem + sizeof v.mem), clipBefore = v.regs.vu0_clip_flags;
             const auto t0 = std::chrono::steady_clock::now();
             v.next = v.program->run(&v.regs, io, pc);
+            if (cmp)
+                compareBatch(v.program->name, before.data(), io.top, clipBefore, v.mem);
             g_programNs += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
             ++v.runs;
             g_cycles += static_cast<int64_t>(io.cycles);
@@ -930,6 +1005,36 @@ namespace oni::vu1
     {
         // A chain's data, copied when the game sends it (it may change its memory once the transfer is "done"), and
         // run in order: VIF1's stream (with each word's place) or the GIF's.
+        // ---- Native models (docs/NATIVE_3D.md) ----
+        // A model as Md_draw_entry_clip queued it, gathered from the game's structures on the game's thread: its frame
+        // environment (a GIF packet of A+D writes: TEXFLUSH, TEX1, FOGCOL, CLAMP, RGBAQ), the clip and screen matrices
+        // (Gm), its lights (pLc, pLv) and joints (pWnmat), and each object the game linked into its chain (its program,
+        // its environment (TEST), its colour scale (Rgbf), each group's environment (TEX0, MIPTBP1, PRIM) and arrays).
+        struct NativeModel
+        {
+            struct Group
+            {
+                std::vector<uint8_t> env;
+                uint32_t count = 0;
+                std::vector<uint8_t> positions, normals, uvs, mats, weights;
+            };
+            struct Object
+            {
+                const oni::native3d::Program *program = nullptr;
+                std::vector<uint8_t> env;
+                oni::native3d::V4 scale{};
+                uint32_t fog = 0;
+                std::vector<Group> groups;
+            };
+            std::vector<uint8_t> frameEnv;
+            oni::native3d::M4 clip{}, screen{}, lightColour{}, lightDir{};
+            std::vector<float> joints;
+            std::vector<Object> objects;
+            std::string desc; // (the comparison) what was gathered
+        };
+        uint32_t g_nativeClip = 0; // the clip flags of the last vertices (the programs': kept from part to part)
+        std::vector<uint32_t> g_where; // (the comparison) each recorded native kick's object << 24 | group << 16 | vertex
+
         struct Job
         {
             enum class Kind
@@ -937,12 +1042,121 @@ namespace oni::vu1
                 Vif,
                 Gif,
                 Draw, // a frame draw made on the game's thread (the 2D, the room's picture), in its place among the others
+                Model, // a model drawn natively (with words: also the program's chain, compared)
             } kind = Kind::Vif;
             uint32_t tag = 0;
             std::vector<uint32_t> words, grid;
             std::vector<uint8_t> stream;
             PendingDraw draw;
+            std::shared_ptr<NativeModel> model;
         };
+
+        // A packet of the game's A+D blocks (its frame, object and group environments) applied to the GS state.
+        void applyEnv(const std::vector<uint8_t> &packet)
+        {
+            g_source = "model env";
+            gifPacket([&](uint32_t k, uint64_t q[2]) { std::memcpy(q, packet.data() + 16 * k, 16); },
+                      static_cast<uint32_t>(packet.size() / 16));
+        }
+
+        // The model drawn: its environments, then each group's vertices 48 at a time (the chain's batches), each vertex's
+        // STQ, RGBA and XYZF2 kicked as the program's packet would kick them. record: only recorded (the comparison).
+        void drawModel(const NativeModel &m, std::vector<Kick> *record)
+        {
+            if (!record)
+                applyEnv(m.frameEnv);
+            oni::native3d::Constants k;
+            k.clip = m.clip, k.screen = m.screen, k.lightColour = m.lightColour, k.lightDir = m.lightDir;
+            k.joints = m.joints.data();
+            k.jointCount = static_cast<uint32_t>(m.joints.size() / 16);
+            std::vector<uint32_t> words;
+            if (record)
+                g_where.clear();
+            uint32_t objectIndex = 0;
+            for (const NativeModel::Object &o : m.objects)
+            {
+                const uint32_t groupBase = objectIndex++ << 24;
+                uint32_t groupIndex = 0;
+                if (!record)
+                    applyEnv(o.env);
+                k.scale = o.scale, k.fog = o.fog;
+                for (const NativeModel::Group &g : o.groups)
+                {
+                    const uint32_t where = groupBase | groupIndex++ << 16;
+                    if (!record)
+                        applyEnv(g.env);
+                    for (uint32_t first = 0; first < g.count; first += 48)
+                    {
+                        oni::native3d::Batch b;
+                        b.count = std::min<uint32_t>(48, g.count - first);
+                        b.positions = g.positions.data() + 16 * first, b.normals = g.normals.data() + 12 * first;
+                        b.uvs = g.uvs.data() + 4 * first, b.mats = g.mats.data() + 4 * first, b.weights = g.weights.data() + 2 * first;
+                        words.resize(12 * b.count);
+                        oni::native3d::drawBatch(*o.program, k, b, g_nativeClip, words.data());
+                        Gs &gs = g_gs;
+                        for (uint32_t v = 0; v < b.count; ++v)
+                        {
+                            const uint32_t *w = words.data() + 12 * v;
+                            float s, t, q;
+                            std::memcpy(&s, w, 4), std::memcpy(&t, w + 1, 4), std::memcpy(&q, w + 2, 4);
+                            const uint32_t rgba = (w[4] & 0xff) | (w[5] & 0xff) << 8 | (w[6] & 0xff) << 16 | (w[7] & 0xff) << 24;
+                            const uint32_t x = w[8] & 0xffff, y = w[9] & 0xffff, z = (w[10] >> 4) & 0xffffff;
+                            const uint32_t fog = (w[11] >> 4) & 0xff;
+                            const bool adc = (w[11] >> 15) & 1;
+                            if (record)
+                                record->push_back({x, y, z, fog, adc, s, t, q, rgba}), g_where.push_back(where | (first + v));
+                            else
+                            {
+                                gs.s = s, gs.t = t, gs.q = q, gs.rgba = rgba;
+                                kickVertex(x, y, z, fog, adc);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // (ONI_NATIVE3D=compare) The two paths' kicks against each other.
+        struct ModelCompare
+        {
+            uint64_t models = 0, same = 0, countDiffer = 0, kicks = 0, xyz = 0, adc = 0, rgba = 0, stq = 0, printed = 0;
+        } g_modelCompare;
+        void compareKicks(const std::vector<Kick> &vu, const std::vector<Kick> &native, uint32_t tag)
+        {
+            ModelCompare &c = g_modelCompare;
+            ++c.models;
+            if (vu.size() != native.size())
+            {
+                ++c.countDiffer;
+                if (c.printed++ < 8)
+                    std::printf("[oni:native3d] model %x: %zu kicks by the program, %zu natively\n", tag, vu.size(), native.size());
+                return;
+            }
+            bool all = true;
+            for (size_t i = 0; i < vu.size(); ++i)
+            {
+                const Kick &a = vu[i], &b = native[i];
+                ++c.kicks;
+                const bool hidden = a.adc && (i + 1 >= vu.size() || vu[i + 1].adc) && (i + 2 >= vu.size() || vu[i + 2].adc);
+                bool bad = false;
+                if (a.adc != b.adc) ++c.adc, bad = true;
+                if (!hidden && (std::abs(int(a.x) - int(b.x)) > 2 || std::abs(int(a.y) - int(b.y)) > 2 || std::abs(int(a.z) - int(b.z)) > 2))
+                    ++c.xyz, bad = true;
+                if (a.rgba != b.rgba) ++c.rgba, bad = true;
+                if (!hidden && (std::abs(a.s - b.s) > 1e-4f * std::max(1.0f, std::abs(a.s)) || std::abs(a.q - b.q) > 1e-4f * std::max(1.0f, std::abs(a.q))))
+                    ++c.stq, bad = true;
+                if (bad)
+                {
+                    all = false;
+                    if (c.printed++ < 8)
+                        std::printf("[oni:native3d] (object %u group %u vertex %u)\n", g_where[i] >> 24, (g_where[i] >> 16) & 0xff, g_where[i] & 0xffff),
+                        std::printf("[oni:native3d] model %x kick %zu: program %x,%x,%x adc %d rgba %08x stq %g,%g,%g / native %x,%x,%x adc %d rgba %08x stq %g,%g,%g\n",
+                                    tag, i, a.x, a.y, a.z, a.adc, a.rgba, a.s, a.t, a.q, b.x, b.y, b.z, b.adc, b.rgba, b.s, b.t, b.q);
+                }
+            }
+            if (all)
+                ++c.same;
+        }
 
         void gifStream(uint32_t tag, const std::vector<uint8_t> &stream)
         {
@@ -978,6 +1192,31 @@ namespace oni::vu1
         {
             if (job.kind == Job::Kind::Draw)
                 g_pending.push_back(std::move(job.draw));
+            else if (job.kind == Job::Kind::Model)
+            {
+                ++g_chains;
+                const auto t0 = std::chrono::steady_clock::now();
+                if (job.words.empty())
+                    drawModel(*job.model, nullptr);
+                else
+                {
+                    // The program's chain drawn, its kicks recorded; the native path recorded beside it, compared.
+                    std::vector<Kick> vu, native;
+                    const uint32_t clipBefore = g_nativeClip;
+                    g_record = &vu;
+                    vifStream(vif(), job.words, job.grid);
+                    g_record = nullptr;
+                    g_nativeClip = clipBefore;
+                    drawModel(*job.model, &native);
+                    const uint64_t before = g_modelCompare.same;
+                    compareKicks(vu, native, job.tag);
+                    static int said = 0; // a model that differs: what was gathered for it
+                    if (g_modelCompare.same == before && said++ < 4)
+                        std::printf("[oni:native3d] model %x gathered:%s\n", job.tag, job.model->desc.c_str());
+                }
+                flush();
+                g_chainNs += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
+            }
             else if (job.kind == Job::Kind::Vif)
             {
                 ++g_chains;
@@ -1183,8 +1422,136 @@ namespace oni::vu1
         submit(std::move(job));
     }
 
+    void noteModel(uint32_t tag, uint32_t ocw) { g_models[tag & 0x1ffffffu] = ocw; }
+
+    namespace
+    {
+        // ONI_NATIVE3D: 1 the models drawn natively (the default), 0 by the programs, compare both (the program's drawn).
+        int nativeMode()
+        {
+            static const int mode = []
+            {
+                const char *e = std::getenv("ONI_NATIVE3D");
+                if (!e)
+                    return 1;
+                return std::strcmp(e, "compare") == 0 ? 2 : *e == '0' ? 0 : 1;
+            }();
+            return mode;
+        }
+
+        // A model the game queued (its OCW), gathered as native data; null when a part of it is not native yet (a
+        // program without native maths, a morphing object): then its chain runs as before.
+        std::shared_ptr<NativeModel> gatherModel(const uint8_t *ram, uint32_t ocw)
+        {
+            auto u32 = [&](uint32_t a) { uint32_t v; std::memcpy(&v, ram + (a & 0x1ffffffu), 4); return v; };
+            auto u16 = [&](uint32_t a) { uint16_t v; std::memcpy(&v, ram + (a & 0x1ffffffu), 2); return v; };
+            auto bytes = [&](uint32_t a, size_t n) { const uint8_t *p = ram + (a & 0x1ffffffu); return std::vector<uint8_t>(p, p + n); };
+            auto matrix = [&](uint32_t a) { oni::native3d::M4 m; std::memcpy(&m, ram + (a & 0x1ffffffu), 64); return m; };
+            auto packet = [&](uint32_t a) { return bytes(a, 16 * (1 + static_cast<size_t>(u16(a) & 0x7fff) * ((u32(a + 4) >> 28) ? (u32(a + 4) >> 28) : 16))); };
+            // The model work (OCW + 0x40): +0x50 objects, +0x51 joints, +0x58 pObj, +0x5c pMod, +0x64 pFenv, +0x74 pLv,
+            // +0x78 pLc, +0x8c pWnmat.
+            const uint32_t objects = ram[ocw + 0x90], joints = 43; // VU1 0-171, whatever the joint count: an attached part may name a slot past it
+            const uint32_t pObj = u32(ocw + 0x98), pMod = u32(ocw + 0x9c);
+            auto m = std::make_shared<NativeModel>();
+            m->frameEnv = packet(u32(ocw + 0xa4));
+            m->clip = matrix(0x27dc10), m->screen = matrix(0x27dc50); // Gm.Wc, Gm.Ws
+            m->lightColour = matrix(u32(ocw + 0xb8)), m->lightDir = matrix(u32(ocw + 0xb4));
+            m->joints.resize(16 * joints);
+            std::memcpy(m->joints.data(), ram + (u32(ocw + 0xcc) & 0x1ffffffu), 64 * joints);
+            // The objects in the chain's order: from the first's link (its pRef, the model's own tag), each link's
+            // address the head of the next one drawn (the game skips an object by linking past it).
+            uint32_t link = u32(pObj + 8);
+            const oni::native3d::Program *previous = nullptr;
+            const uint32_t again = u32(0x1f3d20); // Vu_move_type[20]: the program already in micro memory started again
+            for (uint32_t guard = 0; guard <= objects; ++guard)
+            {
+                const uint32_t head = u32(link + 4);
+                uint32_t i = 0;
+                while (i < objects && u32(pObj + 0x80 * i + 4) != head)
+                    ++i;
+                if (i == objects)
+                    break;
+                const uint32_t o = pObj + 0x80 * i;
+                const uint32_t image = u32(head + 4);
+                const Program *vu = nullptr;
+                for (size_t p = 0; p < kProgramCount; ++p)
+                    if (kPrograms[p].address == image)
+                        vu = &kPrograms[p];
+                const oni::native3d::Program *program = vu ? oni::native3d::program(vu->name) : image == again ? previous : nullptr;
+                previous = program;
+                if (!program) // not native yet
+                {
+                    static int said = 0;
+                    if (nativeMode() == 2 && said++ < 8)
+                        std::printf("[oni:native3d] model at OCW %x: object %u (%s%s) not native\n", ocw, i, vu ? vu->name : "?",
+                                    ram[o + 0x3f] ? ", morphing" : "");
+                    return nullptr;
+                }
+                NativeModel::Object obj;
+                obj.program = program;
+                obj.env = packet(u32(o + 0x14));
+                std::memcpy(&obj.scale, ram + o + 0x20, 16);
+                obj.fog = u32(o + 0x2c) & 0xffff;
+                // Each group: its count from the model (@anon33's Num), its environment and its arrays where the game's own
+                // tags for it point (pGroup_tag: the environment's tag, then 0x90 a batch of 48: the header, then the
+                // positions', normals', UVs', matrices' and weights' tags at +0x30..+0x70). The game points them at the
+                // model's arrays, or at a morph's or a cloth's output, or at a copy whose strip flags hide a cut part
+                // (Md_mat_cut_off): whatever it sends is what is drawn.
+                const uint32_t groups = ram[o + 1], pGroup = u32(pMod + 8 + 8 * i + 4);
+                uint32_t gtag = u32(o + 0x18);
+                for (uint32_t g = 0; g < groups; ++g)
+                {
+                    NativeModel::Group grp;
+                    grp.count = u16(pGroup + 0x1c * g);
+                    grp.env = packet(u32(gtag + 4));
+                    const uint32_t batch = gtag + 0x10;
+                    grp.positions = bytes(u32(batch + 0x34), 16 * grp.count);
+                    grp.normals = bytes(u32(batch + 0x44), 12 * grp.count);
+                    grp.uvs = bytes(u32(batch + 0x54), 4 * grp.count);
+                    grp.mats = bytes(u32(batch + 0x64), 4 * grp.count);
+                    grp.weights = bytes(u32(batch + 0x74), 2 * grp.count);
+                    gtag = batch + 0x90 * ((grp.count + 47) / 48);
+                    obj.groups.push_back(std::move(grp));
+                }
+                if (nativeMode() == 2)
+                {
+                    char t[160];
+                    std::snprintf(t, sizeof t, " [%zu: obj %u %s mime %02x groups %u head %x image %x]", m->objects.size(), i,
+                                  vu ? vu->name : "again", ram[o + 0x3f], groups, head, image);
+                    m->desc += t;
+                }
+                m->objects.push_back(std::move(obj));
+                link = u32(o + 0xc); // pNext
+            }
+            return m;
+        }
+    } // namespace
+
     void runChain(uint8_t *ram, uint8_t *scratchpad, uint32_t tag)
     {
+        {
+            const auto m = g_models.find(tag & 0x1ffffffu);
+            g_ocw = m == g_models.end() ? 0 : m->second;
+            if (m != g_models.end())
+                g_models.erase(m);
+        }
+        std::shared_ptr<NativeModel> model;
+        if (nativeMode() && g_ocw)
+            model = gatherModel(ram, g_ocw);
+        {
+            static int said = 0;
+            if (nativeMode() == 2 && g_ocw && !model && said++ < 64) // (the comparison: a model left to its program)
+                std::printf("[oni:native3d] chain %x: OCW %x, not native\n", tag, g_ocw);
+        }
+        if (model && nativeMode() == 1)
+        {
+            Job job;
+            job.kind = Job::Kind::Model;
+            job.tag = tag;
+            job.model = std::move(model);
+            submit(std::move(job));
+            return;
+        }
         // ONI_VU1=0: the models not drawn (a comparison).
         static const bool on = [] { const char *e = std::getenv("ONI_VU1"); return !(e && *e == '0'); }();
         if (!on)
@@ -1215,6 +1582,9 @@ namespace oni::vu1
             else
                 std::memcpy(t, ram + (at & 0x1fffff0), 16);
             const uint32_t qwc = t[0] & 0xffff, id = (t[0] >> 28) & 7, addr = t[1];
+            static const bool chainDump = std::getenv("ONI_CHAIN_DUMP") != nullptr; // each tag of every chain (a diagnostic)
+            if (chainDump)
+                std::printf("[oni:chain] tag %08x id %u qwc %u addr %08x vif %08x %08x\n", at, id, qwc, addr, t[2], t[3]);
             words.push_back(t[2]);
             grid.push_back(place + 2);
             words.push_back(t[3]);
@@ -1250,11 +1620,18 @@ namespace oni::vu1
         Job job;
         job.words = std::move(words);
         job.grid = std::move(grid);
+        if (model) // ONI_NATIVE3D=compare: both paths, compared
+        {
+            job.kind = Job::Kind::Model;
+            job.tag = tag;
+            job.model = std::move(model);
+        }
         submit(std::move(job));
     }
 
     void frameStats()
     {
+        g_models.clear(); // (the frame boundary: every model the game queued this frame has been drawn)
         Gs &gs = g_gs;
         if (trace())
             std::printf("[oni:vu1] frame: %llu chains, %llu runs, %llu triangles in %llu batches, %llu without texture, %llu unknown programs\n",
@@ -1268,6 +1645,24 @@ namespace oni::vu1
         {
             gs.lo[k] = 1e30f;
             gs.hi[k] = -1e30f;
+        }
+        if (g_compare.batches)
+                std::printf("[oni:native3d] frame: %llu batches, %llu vertices; differ: xyz %llu, adc %llu, rgba %llu, stq %llu\n",
+                            (unsigned long long)g_compare.batches, (unsigned long long)g_compare.vertices,
+                            (unsigned long long)g_compare.xyz, (unsigned long long)g_compare.adc,
+                            (unsigned long long)g_compare.rgba, (unsigned long long)g_compare.stq);
+        if (g_modelCompare.models)
+            std::printf("[oni:native3d] models: %llu, the same %llu; kick counts differ %llu; kicks %llu differ: xyz %llu, adc %llu, rgba %llu, stq %llu\n",
+                        (unsigned long long)g_modelCompare.models, (unsigned long long)g_modelCompare.same,
+                        (unsigned long long)g_modelCompare.countDiffer, (unsigned long long)g_modelCompare.kicks,
+                        (unsigned long long)g_modelCompare.xyz, (unsigned long long)g_modelCompare.adc,
+                        (unsigned long long)g_modelCompare.rgba, (unsigned long long)g_modelCompare.stq);
+        if (g_compare.batches)
+        {
+            std::string runs;
+            for (const auto &[name, count] : g_runs)
+                runs += " " + name + " " + std::to_string(count);
+            std::printf("[oni:native3d] runs:%s\n", runs.c_str());
         }
         if (trace())
             std::printf("[oni:vu1] time: %.2f ms in chains, %.2f ms in programs (%.2f ms in kicks), %lld VU cycles\n", g_chainNs / 1e6, g_programNs / 1e6, g_kickNs / 1e6, (long long)g_cycles);
