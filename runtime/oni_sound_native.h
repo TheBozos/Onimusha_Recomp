@@ -10,13 +10,15 @@ namespace oni::drivers
     void bindModmidi(bozo::native::irx::CompiledLibraries &host);
     void bindModhsyn(bozo::native::irx::CompiledLibraries &host);
     void bindSnddrvcd(bozo::native::irx::CompiledLibraries &host);
+    void bindSdrdrv(bozo::native::irx::CompiledLibraries &host);
 
-    // Every module written so far (none with ONI_NATIVE_SOUND=0).
-    inline void bindNativeModules(bozo::native::irx::CompiledLibraries &host) 
+    // Every module (none with ONI_NATIVE_SOUND=0).
+    inline void bindNativeModules(bozo::native::irx::CompiledLibraries &host)
     {
         bindModmsin(host);
         bindModmidi(host);
         bindModhsyn(host);
         bindSnddrvcd(host);
+        bindSdrdrv(host);
     }
 } // namespace oni::drivers
