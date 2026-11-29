@@ -919,3 +919,20 @@ below 5). Stage 4 room 7, twelve grounds (G+0x93f9 = 0x287229, 0 to 11):
   the ogre boss, 3.1 instead of 5.7 at the Queen Bee. `ONI_NATIVE3D=0` brings the programs back.
 - Not native yet: the shadows' volumes (`shadow.c`'s `draw_parts`: a 21-qword box a part, the 457-pair `shadow`
   program), and the programs no story state uses (`bc_cl`, `wld_bcl`, `spe`): a model using one keeps its chain.
+
+## Native shadows (2026-11-29)
+
+- shadow.c's two chains (SHADOW_VIF1DMA_TAG 0x20e700: the GS's setup, the program, its 17 constants; Pd 0x28fd00: the
+  GS's setup, a part a batch as draw_parts writes it, stencil_draw's packet) are read natively: their GIF packets
+  applied, the constants kept, each part drawn with the `shadow` program's maths in C++ (`shadowPart`,
+  docs/NATIVE_3D.md). The program reads like this: a part is five quads of a volume's sides as one strip (ADC on each
+  quad's first two vertices); each quad's ALPHA (12 adds to the stencil target, 13 takes away: front and back faces)
+  from its first triangle's screen winding; a triangle with a vertex outside the clip matrix's volume is dropped when all
+  three are outside one plane, else clipped (Sutherland-Hodgman, -z, +z, -x, +x, -y, +y, an edge keeping its start when
+  inside and adding the crossing) and kicked as a fan before the strip, which skips it.
+- `ONI_SHADOW_DUMP=1` printed the batches that settled it (constants, inputs with their clip flags, kicks). Checked with
+  `ONI_NATIVE3D=compare` over the 187 story states: 62,625 model and shadow chains, 114 million kicks identical, the
+  19,495 clipped fans included (their vertex order too). Captures identical, the game's RAM identical after 600 frames,
+  the window's frame work 2.5 ms at the ogre boss (5.6 by the programs), 3.4 at the Queen Bee (5.8).
+- Left to the programs: `bc_cl`, `wld_bcl`, `spe` (no story state uses them), and a shadow chain holding a command the
+  native reading does not expect (none in the sweep).

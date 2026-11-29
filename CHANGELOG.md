@@ -5,7 +5,7 @@ All notable changes for players. The format follows [Keep a Changelog](https://k
 ## [Unreleased]
 
 ### Changed
-- The 3D models are drawn natively from the game's own data instead of by emulating the PS2's vector unit: the same picture, about half the frame time.
+- The 3D models and the characters' shadows are drawn natively from the game's own data instead of by emulating the PS2's vector unit: the same picture, about half the frame time.
 
 ## [0.2.0] - 2026-11-27
 

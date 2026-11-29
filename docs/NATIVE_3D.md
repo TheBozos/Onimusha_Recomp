@@ -44,16 +44,35 @@ STQ = (u / 16 / 255, v / 16 / 255, 1) q; ADC when the vertex starts a strip or (
 | texmap | STQ from p + 20 n through Ws, with p's 1/w | yes | not seen |
 | bc_cl, wld_bcl | back faces culled (MAC flags) | not yet: the program runs | not seen |
 | spe | specular | not yet: the program runs | not seen |
-| shadow | the shadow volumes (shadow.c's draw_parts) | not yet: the program runs | everywhere |
+| shadow | the shadows' volumes (below) | yes | everywhere |
+
+## The shadows
+
+shadow.c draws them through two chains Md_draw_entry queues: `SHADOW_VIF1DMA_TAG` (0x20e700: the GS's setup, the
+program and its 17 constants) and `Pd` (0x28fd00: the GS's setup, then a part a batch as `draw_parts` writes it, then
+`stencil_draw`'s packet). Natively both are read as the game writes them (their GIF packets applied, the constants kept,
+each part's qwords) and the program's maths done in C++ (`shadowPart`):
+
+- constants: 0-3 the screen matrix S, 4-7 the clip matrix K, 8-11 clip space to the screen, 12 / 13 the ALPHA (A+D) of
+  a front / back face (adding to / taking from the stencil target), 15 RGBAQ, 16 the clipped triangles' tag (a fan);
+- a part: a strip tag and its world positions, four a quad (five quads: a volume's sides);
+- each vertex: P = S p / w in 12.4, its clip flags against K p; each quad's ALPHA from its first triangle's screen winding
+  (the cross product's z below 0: a front face); vertices 0 and 1 of a quad carry ADC, 2 and 3 end a triangle each;
+- a triangle with a vertex outside K's volume: none drawn (ADC) when all three are outside the same plane, else clipped
+  (Sutherland-Hodgman against -z, +z, -x, +x, -y, +y in clip space, an edge keeping its start when inside and adding the
+  crossing) and kicked as a fan of its own (clip space to the screen), before the part's strip, which then skips it.
+
+A part keeps its program's path when its chain holds anything else (the setup's stream is then run first, for the program).
 
 ## Checking
 
 - `ONI_NATIVE3D_COMPARE=1`: every batch of a native program also computed from the same VU1 memory and compared with
   what the program wrote (STQ, RGBA, XYZF2, ADC); the frame's totals and each program's runs printed.
-- `ONI_NATIVE3D=compare`: each model drawn by its program as before, its kicks recorded, and gathered natively from the
-  game's structures beside it: the two streams compared kick by kick (count, XYZ, ADC, RGBA, STQ).
+- `ONI_NATIVE3D=compare`: each model and shadow chain drawn by its program as before, its kicks recorded, and read
+  natively beside it: the two streams compared kick by kick (count, XYZ, ADC, RGBA, STQ); the shadows' clipped fans
+  counted.
 - `ONI_NATIVE3D=0`: the models by their programs (the old path); the default draws them natively.
-- `ONI_CHAIN_DUMP=1`: every chain's tags.
+- `ONI_CHAIN_DUMP=1`: every chain's tags. `ONI_SHADOW_DUMP=1`: the first shadow batches, their constants, inputs and kicks.
 
 A vertex in no drawn triangle (ADC on it and the next two: far outside the guard band, where 1/w magnifies rounding) is
 compared by its ADC alone.

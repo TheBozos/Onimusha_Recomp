@@ -62,4 +62,24 @@ namespace oni::native3d
     // the translated programs (ONI_NATIVE3D_COMPARE=1). The packet with its tag into `out`, its qword address into `at`.
     void modelBatch(const Program &program, const uint8_t *mem, uint32_t top, uint32_t clip, std::vector<uint32_t> &out,
                     uint32_t &at);
+
+    // ---- The shadows' volumes (the program "shadow", shadow.c's draw_parts) ----
+    // What a part's volume becomes on the GS, in order: a primitive, a register (A+D) written, a vertex kicked.
+    struct GsOp
+    {
+        enum class Kind : uint8_t
+        {
+            Prim,
+            Register,
+            Vertex,
+        } kind;
+        uint32_t reg = 0;    // (Register)
+        uint64_t value = 0;  // (Prim, Register)
+        uint32_t x = 0, y = 0, z = 0, fog = 0; // (Vertex: XYZF2's fields)
+        bool adc = false;
+    };
+    // A part (its GIF tag, then its positions: five quads drawn as a strip) as the program draws it with its 17 constants
+    // (SHADOW_VIF1DMA_TAG's: the screen matrix, the clip matrix, the clip-to-screen matrix, the front and back faces'
+    // ALPHA, RGBAQ, the clipped triangles' tag). alpha: the ALPHA last chosen (the program keeps it from part to part).
+    void shadowPart(const uint8_t *constants, const uint8_t *part, std::vector<GsOp> &ops, uint64_t &alpha);
 } // namespace oni::native3d

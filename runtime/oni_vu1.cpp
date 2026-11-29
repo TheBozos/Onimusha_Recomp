@@ -384,6 +384,7 @@ namespace oni::vu1
             bool adc;
             float s, t, q;
             uint32_t rgba;
+            uint32_t prim = 0;
         };
         std::vector<Kick> *g_record = nullptr;
 
@@ -392,7 +393,7 @@ namespace oni::vu1
         {
             Gs &gs = g_gs;
             if (g_record)
-                g_record->push_back({x, y, z, fog, adc, gs.s, gs.t, gs.q, gs.rgba});
+                g_record->push_back({x, y, z, fog, adc, gs.s, gs.t, gs.q, gs.rgba, static_cast<uint32_t>(gs.prim)});
             GsVertex v{static_cast<float>(x) / 16.0f, static_cast<float>(y) / 16.0f, static_cast<float>(z), gs.s, gs.t, gs.q,
                        static_cast<float>(gs.uv & 0x3fff) / 16.0f, static_cast<float>((gs.uv >> 16) & 0x3fff) / 16.0f,
                        static_cast<float>(fog), gs.rgba};
@@ -765,12 +766,53 @@ namespace oni::vu1
             const bool cmp = compare && oni::native3d::program(v.program->name) && pc != 0;
             if (compare)
                 ++g_runs[v.program->name];
+            // ONI_SHADOW_DUMP=1: the shadow program's batches, their inputs and what they kick (a diagnostic).
+            static const bool shadowDump = std::getenv("ONI_SHADOW_DUMP") != nullptr;
+            const bool dumpShadow = shadowDump && std::strcmp(v.program->name, "shadow") == 0 && pc != 0;
+            std::vector<Kick> shadowKicks;
+            if (dumpShadow)
+            {
+                static int batches = 0;
+                if (batches++ < 6)
+                {
+                    auto f = [&](uint32_t q, int k) { float x; std::memcpy(&x, v.mem + ((q & 0x3ffu) << 4) + 4 * k, 4); return x; };
+                    auto w = [&](uint32_t q, int k) { uint32_t x; std::memcpy(&x, v.mem + ((q & 0x3ffu) << 4) + 4 * k, 4); return x; };
+                    const uint32_t top = io.top;
+                    std::printf("[oni:shadow] batch at %x (pc %x): tag %08x %08x %08x %08x\n", top, pc, w(top, 0), w(top, 1), w(top, 2), w(top, 3));
+                    for (int c = 0; c < 17; ++c)
+                        std::printf("[oni:shadow]  const %2d: %g %g %g %g | %08x %08x %08x %08x\n", c, f(c, 0), f(c, 1), f(c, 2), f(c, 3), w(c, 0), w(c, 1), w(c, 2), w(c, 3));
+                    const uint32_t n = w(top, 0) & 0x7fff;
+                    for (uint32_t k = 0; k < n; ++k)
+                    {
+                        float p[4] = {f(top + 1 + k, 0), f(top + 1 + k, 1), f(top + 1 + k, 2), f(top + 1 + k, 3)};
+                        float c[4] = {};
+                        for (int r = 0; r < 4; ++r)
+                            c[r] = f(4, r) * p[0] + f(5, r) * p[1] + f(6, r) * p[2] + f(7, r) * p[3];
+                        const float aw = std::abs(c[3]);
+                        int fl = 0;
+                        for (int a = 0; a < 3; ++a)
+                            fl |= (c[a] > aw ? 1 : 0) << (2 * a) | (c[a] < -aw ? 2 : 0) << (2 * a);
+                        std::printf("[oni:shadow]  in %2u: %g %g %g %g clip %02x\n", k, p[0], p[1], p[2], p[3], fl);
+                    }
+                    g_record = &shadowKicks;
+                }
+            }
             std::vector<uint8_t> before;
             uint32_t clipBefore = 0;
             if (cmp)
                 before.assign(v.mem, v.mem + sizeof v.mem), clipBefore = v.regs.vu0_clip_flags;
             const auto t0 = std::chrono::steady_clock::now();
             v.next = v.program->run(&v.regs, io, pc);
+            if (dumpShadow && g_record == &shadowKicks)
+            {
+                g_record = nullptr;
+                for (size_t k = 0; k < shadowKicks.size(); ++k)
+                {
+                    const Kick &a = shadowKicks[k];
+                    std::printf("[oni:shadow]  kick %2zu: prim %03llx %x,%x,%x adc %d rgba %08x\n", k, (unsigned long long)g_gs.prim, a.x, a.y, a.z,
+                                a.adc, a.rgba);
+                }
+            }
             if (cmp)
                 compareBatch(v.program->name, before.data(), io.top, clipBefore, v.mem);
             g_programNs += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
@@ -1033,6 +1075,21 @@ namespace oni::vu1
             std::string desc; // (the comparison) what was gathered
         };
         uint32_t g_nativeClip = 0; // the clip flags of the last vertices (the programs': kept from part to part)
+
+        // The shadows' two chains (shadow.c), read natively: SHADOW_VIF1DMA_TAG's (the GS's setup, the program's 17
+        // constants; the program itself is not needed) and Pd's (the GS's setup, each part's volume, the stencil's draw).
+        struct NativeShadow
+        {
+            struct Step
+            {
+                bool gif = false;          // a GIF packet the chain sends (DIRECT); else a part (an UNPACK of its qwords)
+                std::vector<uint8_t> data;
+            };
+            std::vector<Step> steps;
+            std::vector<uint8_t> constants; // (the setup chain's)
+        };
+        std::vector<uint8_t> g_shadowConstants; // the last setup's (the chains' worker)
+        uint64_t g_shadowFans = 0; // (the comparison) triangles clipped into fans
         std::vector<uint32_t> g_where; // (the comparison) each recorded native kick's object << 24 | group << 16 | vertex
 
         struct Job
@@ -1043,12 +1100,14 @@ namespace oni::vu1
                 Gif,
                 Draw, // a frame draw made on the game's thread (the 2D, the room's picture), in its place among the others
                 Model, // a model drawn natively (with words: also the program's chain, compared)
+                Shadow, // a shadow chain read natively (with words: also the program's, compared)
             } kind = Kind::Vif;
             uint32_t tag = 0;
             std::vector<uint32_t> words, grid;
             std::vector<uint8_t> stream;
             PendingDraw draw;
             std::shared_ptr<NativeModel> model;
+            std::shared_ptr<NativeShadow> shadow; // (Kind::Shadow)
         };
 
         // A packet of the game's A+D blocks (its frame, object and group environments) applied to the GS state.
@@ -1112,6 +1171,49 @@ namespace oni::vu1
                             }
                         }
                     }
+                }
+            }
+        }
+
+        // A shadow chain drawn natively (record: its kicks only recorded, the comparison).
+        void drawShadow(const NativeShadow &s, std::vector<Kick> *record)
+        {
+            g_source = "shadow";
+            if (!s.constants.empty())
+                g_shadowConstants = s.constants;
+            Gs &gs = g_gs;
+            std::vector<oni::native3d::GsOp> ops;
+            for (const NativeShadow::Step &step : s.steps)
+            {
+                if (step.gif)
+                {
+                    std::vector<Kick> *saved = g_record;
+                    g_record = record; // (the GIF packets' kicks are the GS's own: recorded as the program's are)
+                    gifPacket([&](uint32_t k, uint64_t q[2]) { std::memcpy(q, step.data.data() + 16 * k, 16); },
+                              static_cast<uint32_t>(step.data.size() / 16));
+                    g_record = saved;
+                    continue;
+                }
+                if (g_shadowConstants.size() < 17 * 16)
+                    continue;
+                ops.clear();
+                uint64_t alpha = 0;
+                oni::native3d::shadowPart(g_shadowConstants.data(), step.data.data(), ops, alpha);
+                for (const oni::native3d::GsOp &op : ops)
+                {
+                    using K = oni::native3d::GsOp::Kind;
+                    if (op.kind == K::Prim)
+                    {
+                        if (record && (op.value & 7) == 5)
+                            ++g_shadowFans;
+                        setPrim(op.value);
+                    }
+                    else if (op.kind == K::Register)
+                        writeRegister(op.reg, op.value);
+                    else if (record)
+                        record->push_back({op.x, op.y, op.z, op.fog, op.adc, gs.s, gs.t, gs.q, gs.rgba, static_cast<uint32_t>(gs.prim)});
+                    else
+                        kickVertex(op.x, op.y, op.z, op.fog, op.adc);
                 }
             }
         }
@@ -1216,6 +1318,26 @@ namespace oni::vu1
                 }
                 flush();
                 g_chainNs += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
+            }
+            else if (job.kind == Job::Kind::Shadow)
+            {
+                ++g_chains;
+                if (job.words.empty())
+                    drawShadow(*job.shadow, nullptr);
+                else
+                {
+                    std::vector<Kick> vu, native;
+                    g_record = &vu;
+                    vifStream(vif(), job.words, job.grid);
+                    g_record = nullptr;
+                    // The comparison: the native reading recorded, its GS writes undone by the program's own after it.
+                    const Gs saved = g_gs;
+                    drawShadow(*job.shadow, &native);
+                    g_gs.prim = saved.prim, g_gs.alpha[0] = saved.alpha[0], g_gs.alpha[1] = saved.alpha[1], g_gs.rgba = saved.rgba,
+                    g_gs.q = saved.q, g_gs.queued = saved.queued;
+                    compareKicks(vu, native, job.tag);
+                }
+                flush();
             }
             else if (job.kind == Job::Kind::Vif)
             {
@@ -1439,6 +1561,72 @@ namespace oni::vu1
             return mode;
         }
 
+        // A shadow chain's stream read as the game writes it (shadow.c: stencil_init, draw_parts, stencil_draw): its GIF
+        // packets (DIRECT), the setup's constants (an UNPACK of 17 qwords to 0), each part (an UNPACK of its qwords before
+        // its MSCNT); the program's own commands (MPG, MSCAL, BASE, OFFSET, FLUSH...) need nothing. Null for anything
+        // else (the chain then runs as before).
+        std::shared_ptr<NativeShadow> gatherShadow(const std::vector<uint32_t> &w, const std::vector<uint32_t> &grid, bool setup)
+        {
+            auto s = std::make_shared<NativeShadow>();
+            size_t i = 0;
+            while (i < w.size())
+            {
+                const uint32_t code = w[i++];
+                const uint32_t cmd = (code >> 24) & 0x7f, num = (code >> 16) & 0xff, imm = code & 0xffff;
+                switch (cmd)
+                {
+                case 0x00: case 0x01: case 0x02: case 0x03: case 0x04: case 0x05: case 0x06: case 0x07:
+                case 0x10: case 0x11: case 0x13: case 0x14: case 0x15: case 0x17:
+                    break;
+                case 0x20: ++i; break;    // STMASK
+                case 0x30: case 0x31: i += 4; break;
+                case 0x4a: i += 2 * static_cast<size_t>(num ? num : 256); break; // MPG
+                case 0x50: case 0x51:
+                {
+                    while (i < w.size() && (grid[i] & 3u))
+                        ++i;
+                    const size_t n = imm ? imm : 65536;
+                    if (i + 4 * n > w.size())
+                        return nullptr;
+                    NativeShadow::Step step;
+                    step.gif = true;
+                    step.data.resize(16 * n);
+                    std::memcpy(step.data.data(), w.data() + i, 16 * n);
+                    s->steps.push_back(std::move(step));
+                    i += 4 * n;
+                    break;
+                }
+                case 0x6c: // UNPACK V4-32
+                {
+                    const size_t n = num ? num : 256;
+                    if (i + 4 * n > w.size() || (imm & 0x3ff) != 0)
+                        return nullptr;
+                    std::vector<uint8_t> data(16 * n);
+                    std::memcpy(data.data(), w.data() + i, 16 * n);
+                    i += 4 * n;
+                    if (setup)
+                    {
+                        if (n != 17)
+                            return nullptr;
+                        s->constants = std::move(data);
+                    }
+                    else
+                    {
+                        NativeShadow::Step step;
+                        step.data = std::move(data);
+                        s->steps.push_back(std::move(step));
+                    }
+                    break;
+                }
+                default:
+                    return nullptr;
+                }
+            }
+            if (setup && s->constants.empty())
+                return nullptr;
+            return s;
+        }
+
         // A model the game queued (its OCW), gathered as native data; null when a part of it is not native yet (a
         // program without native maths, a morphing object): then its chain runs as before.
         std::shared_ptr<NativeModel> gatherModel(const uint8_t *ram, uint32_t ocw)
@@ -1617,9 +1805,41 @@ namespace oni::vu1
             if (end)
                 break;
         }
+        // The shadows' chains (shadow.c: SHADOW_VIF1DMA_TAG 0x20e700, Pd 0x28fd00), read natively.
+        std::shared_ptr<NativeShadow> shadow;
+        static std::vector<uint32_t> s_setupWords, s_setupGrid; // the last setup chain's stream (a fallback's program)
+        if (nativeMode() && (tag == 0x20e700 || tag == 0x28fd00))
+        {
+            shadow = gatherShadow(words, grid, tag == 0x20e700);
+            if (tag == 0x20e700)
+                s_setupWords = words, s_setupGrid = grid;
+            else if (!shadow && nativeMode() == 1 && !s_setupWords.empty())
+            {
+                // Pd not read natively: the setup's stream first, for the program its parts need in VU1.
+                Job setupJob;
+                setupJob.words = s_setupWords;
+                setupJob.grid = s_setupGrid;
+                submit(std::move(setupJob));
+            }
+        }
+        if (shadow && nativeMode() == 1)
+        {
+            Job job;
+            job.kind = Job::Kind::Shadow;
+            job.tag = tag;
+            job.shadow = std::move(shadow);
+            submit(std::move(job));
+            return;
+        }
         Job job;
         job.words = std::move(words);
         job.grid = std::move(grid);
+        if (shadow) // ONI_NATIVE3D=compare: both paths, compared
+        {
+            job.kind = Job::Kind::Shadow;
+            job.tag = tag;
+            job.shadow = std::move(shadow);
+        }
         if (model) // ONI_NATIVE3D=compare: both paths, compared
         {
             job.kind = Job::Kind::Model;
@@ -1651,6 +1871,8 @@ namespace oni::vu1
                             (unsigned long long)g_compare.batches, (unsigned long long)g_compare.vertices,
                             (unsigned long long)g_compare.xyz, (unsigned long long)g_compare.adc,
                             (unsigned long long)g_compare.rgba, (unsigned long long)g_compare.stq);
+        if (g_modelCompare.models)
+            std::printf("[oni:native3d] shadow fans %llu\n", (unsigned long long)g_shadowFans);
         if (g_modelCompare.models)
             std::printf("[oni:native3d] models: %llu, the same %llu; kick counts differ %llu; kicks %llu differ: xyz %llu, adc %llu, rgba %llu, stq %llu\n",
                         (unsigned long long)g_modelCompare.models, (unsigned long long)g_modelCompare.same,
