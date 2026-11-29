@@ -86,6 +86,7 @@ namespace oni::drivers
         constexpr uint32_t gCounter_8ms = 0x661a4; // 4 bytes
         constexpr uint32_t gWaitFlag = 0x661a8; // 4 bytes
         constexpr uint32_t gSEMasterVol = 0x661ac; // 4 bytes
+        constexpr uint32_t kGp = 0x6e0a0; // the module's gp (_gp)
         constexpr uint32_t gIOPComRecieve_2THID = 0x661b0; // 4 bytes
         constexpr uint32_t gSEKeyOnSwBuf = 0x661b4; // 4 bytes
         constexpr uint32_t gSynthGrp = 0x661b8; // 8 bytes
@@ -147,6 +148,154 @@ namespace oni::drivers
         constexpr uint32_t gMSinCtx = 0x921e0; // 20 bytes
         constexpr uint32_t gDataFromHD = 0x92200; // 232 bytes
         constexpr uint32_t gIOP_RetBuf = 0x922f0; // 512 bytes
+
+        // The module's functions (generated from its symbol table), for the calls still made through the host.
+        namespace fn
+        {
+            constexpr uint32_t CpTimerHandler = 0x58d00;
+            constexpr uint32_t CpSetTimer = 0x58dc4;
+            constexpr uint32_t CpStartTimer = 0x58e6c;
+            constexpr uint32_t CpStopTimer = 0x58eb0;
+            constexpr uint32_t CpClrTimer = 0x58ef8;
+            constexpr uint32_t CpWaitBase4ms = 0x58f60;
+            constexpr uint32_t _CpSoundInitEntry = 0x58fd0;
+            constexpr uint32_t CpIOPInit_RpcClient = 0x59144;
+            constexpr uint32_t _CpDriverThread = 0x59210;
+            constexpr uint32_t CpCreateSndDriveThread = 0x59700;
+            constexpr uint32_t _CpIOPComRecieveThread = 0x59804;
+            constexpr uint32_t CpCreateIOPComRecieveThread = 0x59888;
+            constexpr uint32_t _CpIOPComRecieve_2Thread = 0x5994c;
+            constexpr uint32_t CpCreateIOPComRecieve_2Thread = 0x599d0;
+            constexpr uint32_t _CpDivideIOPCom = 0x59a94;
+            constexpr uint32_t _CpDivideIOPCom_2 = 0x5a3c8;
+            constexpr uint32_t CpInitGvar = 0x5a510;
+            constexpr uint32_t CpIOPWait = 0x5a550;
+            constexpr uint32_t CpShowIOPRemainMemory = 0x5a598;
+            constexpr uint32_t CpSlot2Voice = 0x5a5b4;
+            constexpr uint32_t CpVoice2Slot = 0x5a64c;
+            constexpr uint32_t CpGetCoreNoFromVoice = 0x5a6c4;
+            constexpr uint32_t CpGetVoiceNoFromVoice = 0x5a710;
+            constexpr uint32_t CpGetFileSize = 0x5a768;
+            constexpr uint32_t CpAllSlotKeyOff = 0x5a7d8;
+            constexpr uint32_t CpGetFreeDMAChan = 0x5a814;
+            constexpr uint32_t CpSetVPSlotVolume = 0x5a8d4;
+            constexpr uint32_t CpGetVPSlotVolume = 0x5aa18;
+            constexpr uint32_t CpSetVPSlotPitch = 0x5aab8;
+            constexpr uint32_t CpGetVPSlotPitch = 0x5abb0;
+            constexpr uint32_t CpSetVPSlotEnvelope = 0x5ac08;
+            constexpr uint32_t CpGetVPSlotEnvelope = 0x5ae00;
+            constexpr uint32_t CpGetVPSlotNowEnvlopeVal = 0x5afd4;
+            constexpr uint32_t CpSetCoreOutputSelect = 0x5b02c;
+            constexpr uint32_t CpGetCoreOutputSelect = 0x5b0b0;
+            constexpr uint32_t CpSetCoreMasterVol = 0x5b100;
+            constexpr uint32_t CpGetCoreMasterVol = 0x5b270;
+            constexpr uint32_t CpSetCoreEffectRetVol = 0x5b2f0;
+            constexpr uint32_t CpGetCoreEffectRetVol = 0x5b3bc;
+            constexpr uint32_t CpSetCoreInputVol = 0x5b4c4;
+            constexpr uint32_t CpGetCoreInputVol = 0x5b540;
+            constexpr uint32_t CpSetCoreSoundInputVol = 0x5b5c0;
+            constexpr uint32_t CpGetCoreSoundInputVol = 0x5b63c;
+            constexpr uint32_t CpSetCoreEffectAttr = 0x5b6bc;
+            constexpr uint32_t CpGetCoreEffectAttr = 0x5b71c;
+            constexpr uint32_t CpSetSWSlotPitchMod = 0x5b7a4;
+            constexpr uint32_t CpGetSWSlotPitchMod = 0x5b85c;
+            constexpr uint32_t CpSetSWNoiseSrcToVoice = 0x5b8fc;
+            constexpr uint32_t CpGetSWNoiseSrcToVoice = 0x5b9a4;
+            constexpr uint32_t CpSetSWVoiceKeyOn = 0x5ba24;
+            constexpr uint32_t CpSetSWVoiceKeyOff = 0x5bb14;
+            constexpr uint32_t CpCheckKeyStatus = 0x5bc04;
+            constexpr uint32_t CpSearchFreeSlot = 0x5bc9c;
+            constexpr uint32_t CpSetSWVoiceMixing = 0x5bd38;
+            constexpr uint32_t CpSetADREffectWorkStart = 0x5bf38;
+            constexpr uint32_t CpGetADREffectWorkStart = 0x5bf94;
+            constexpr uint32_t CpSetADREffectWorkEnd = 0x5bfe4;
+            constexpr uint32_t CpGetADREffectWorkEnd = 0x5c040;
+            constexpr uint32_t CpSetADRTransStart = 0x5c090;
+            constexpr uint32_t CpGetADRTransStart = 0x5c0ec;
+            constexpr uint32_t CpSetADRInterrupt = 0x5c13c;
+            constexpr uint32_t CpGetADRInterrupt = 0x5c198;
+            constexpr uint32_t CpSetADRWaveStart = 0x5c1e8;
+            constexpr uint32_t CpGetADRWaveStart = 0x5c24c;
+            constexpr uint32_t CpSetADRWaveLoop = 0x5c2a4;
+            constexpr uint32_t CpGetADRWaveLoop = 0x5c308;
+            constexpr uint32_t CpGetADRNextTransWave = 0x5c360;
+            constexpr uint32_t _metaMsgCB = 0x5c3c0;
+            constexpr uint32_t _repeatCB = 0x5c3f8;
+            constexpr uint32_t CrearJamLoadSet = 0x5c424;
+            constexpr uint32_t TransrateEESE_IOPSE = 0x5c504;
+            constexpr uint32_t GetDataFromHD = 0x5ca3c;
+            constexpr uint32_t PrintDataFromHD = 0x5d1a0;
+            constexpr uint32_t CpInitCapcomSoundDriver = 0x5d200;
+            constexpr uint32_t CpInitModuleContext = 0x5d3d8;
+            constexpr uint32_t CpInitHardSynth = 0x5d670;
+            constexpr uint32_t CpInitMidiSeqencer = 0x5d77c;
+            constexpr uint32_t CpInitModmsin = 0x5daa4;
+            constexpr uint32_t CpGetgIOPStatAddress = 0x5db20;
+            constexpr uint32_t CpSelectReserveVoice = 0x5db68;
+            constexpr uint32_t CpGetStatusFlag = 0x5dc04;
+            constexpr uint32_t CpGetStatusParam = 0x5dcac;
+            constexpr uint32_t CpSaveSPU2Register = 0x5dd30;
+            constexpr uint32_t CpRestoreSPU2Register = 0x5dea4;
+            constexpr uint32_t CpSifDmaTransIOPToEE = 0x5e060;
+            constexpr uint32_t CpTransDma_IOPToEE = 0x5e214;
+            constexpr uint32_t CpGetHSynVoiceStat = 0x5e2d8;
+            constexpr uint32_t CpGetSECoreKeyOnStatus = 0x5e304;
+            constexpr uint32_t CpInitSnddrv = 0x5e330;
+            constexpr uint32_t CpRegisterJLS = 0x5e3d8;
+            constexpr uint32_t CpClearJLS = 0x5e4b8;
+            constexpr uint32_t CpConnectHdWithBD = 0x5e5f8;
+            constexpr uint32_t CpConnectSqWithSlot = 0x5e828;
+            constexpr uint32_t CpSqLoadToIOP = 0x5eabc;
+            constexpr uint32_t CpHdLoadToIOP = 0x5edc0;
+            constexpr uint32_t CpSDTLoadToIOP = 0x5f0c4;
+            constexpr uint32_t CpSendWaveToSPU2 = 0x5f3c8;
+            constexpr uint32_t CpSendDataIOPToSPU2 = 0x5f8b8;
+            constexpr uint32_t CpSetEffect = 0x5fa00;
+            constexpr uint32_t CpSetOutputMode = 0x5fcbc;
+            constexpr uint32_t CpSqSelectMidiPlayBlock = 0x5fd5c;
+            constexpr uint32_t CpSqSeek = 0x5fe4c;
+            constexpr uint32_t CpSqStart = 0x5ff1c;
+            constexpr uint32_t CpSqStop = 0x600f4;
+            constexpr uint32_t CpSqSetMasterVolume = 0x6031c;
+            constexpr uint32_t CpSqSetChannelVol = 0x603bc;
+            constexpr uint32_t CpSqSetChannelRelativeVol = 0x604a8;
+            constexpr uint32_t CpSqSetTempo = 0x60594;
+            constexpr uint32_t CpSqGetTempo = 0x60664;
+            constexpr uint32_t CpSqSetRelativeTempo = 0x60704;
+            constexpr uint32_t CpSqGetRelativeTempo = 0x607d0;
+            constexpr uint32_t CpSqCulcTempo = 0x60870;
+            constexpr uint32_t CpSDTSetMasterVolume = 0x60900;
+            constexpr uint32_t CpBdSetDinamicAllocVoice = 0x60968;
+            constexpr uint32_t CpBdPlaySE = 0x609d4;
+            constexpr uint32_t CpBdStopSE = 0x62240;
+            constexpr uint32_t CpCall_EESndDriver = 0x62604;
+            constexpr uint32_t _adsSpu2TransInt = 0x626f0;
+            constexpr uint32_t _adsSpu2Int = 0x627d8;
+            constexpr uint32_t _adsPlayTask = 0x62958;
+            constexpr uint32_t adsSetVolumeDirect = 0x63054;
+            constexpr uint32_t adsGetVolumeDirect = 0x633e4;
+            constexpr uint32_t adsTransData = 0x63468;
+            constexpr uint32_t adsMakeData = 0x6352c;
+            constexpr uint32_t adsLoadData = 0x63964;
+            constexpr uint32_t adsSpuStop = 0x640ec;
+            constexpr uint32_t print_gAdsEnv = 0x641b0;
+            constexpr uint32_t adsMakeFreeThread = 0x641ec;
+            constexpr uint32_t showADSFileHeada = 0x64294;
+            constexpr uint32_t adsAllocMemory = 0x64314;
+            constexpr uint32_t adsMakeFreeMemory = 0x643c8;
+            constexpr uint32_t adsThreadPrioDown = 0x644d4;
+            constexpr uint32_t adsThreadPrioUp = 0x64550;
+            constexpr uint32_t adsInit = 0x645cc;
+            constexpr uint32_t adsOpen = 0x64748;
+            constexpr uint32_t adsClose = 0x64ed8;
+            constexpr uint32_t adsPlay = 0x64f8c;
+            constexpr uint32_t adsStop = 0x651d4;
+            constexpr uint32_t adsPause = 0x6524c;
+            constexpr uint32_t adsVolumeSet = 0x65454;
+            constexpr uint32_t adsVolumeGet = 0x654cc;
+            constexpr uint32_t adsCheckPlayEnd = 0x6552c;
+            constexpr uint32_t adsKillThread = 0x6555c;
+        } // namespace fn
 
         // --- The 4 ms timer.
 
@@ -500,6 +649,776 @@ namespace oni::drivers
             c.ret(c.call(sceSdGetAddr, {(CpSlot2Voice(c.arg(0) & 0xffff) | which) & 0xffff}));
         }
 
+        // --- Sequencer callbacks and bank lookups.
+        // The MIDI player's meta event and loop callbacks: 1 (the sequencer's own handling).
+        void _metaMsgCB(Call &c) { c.ret(1); }
+        void _repeatCB(Call &c) { c.ret(1); }
+        // A JLS (a jam: a sequence's load set) cleared to its defaults.
+        void CrearJamLoadSet(Call &c)
+        {
+            const uint32_t p = c.arg(0);
+            c.w8(p, 0);
+            c.w32(p + 0x80, 0);
+            c.w32(p + 0x84, 0);
+            c.w32(p + 0x88, 0x5010);
+            for (uint32_t off = 0x8c; off <= 0xa4; off += 4)
+                c.w32(p + off, 0);
+            c.w8(p + 0xa8, 0xff);
+            c.w8(p + 0xa9, 0xff);
+            c.w8(p + 0xaa, 0xff);
+            c.w8(p + 0xab, 0xff);
+            c.w32(p + 0xac, 0);
+            c.ret(p);
+        }
+        // An EE sound effect request (type 1: 10 bytes, type 2: 11) as the driver's 20-byte form: flags (+0: 1, 2, 4,
+        // 8, 0x10, 0x20), its program / sound number, volumes, pan, priority...
+        void TransrateEESE_IOPSE(Call &c)
+        {
+            const uint32_t s = c.arg(0), d = c.arg(1);
+            c.call(memset_, {d, 0, 0x14});
+            auto orFlags = [&](uint32_t v) { c.w32(d, c.r32(d) | (v & 0xff)); };
+            const uint32_t type = c.r8(s);
+            if (type == 1)
+            {
+                c.w8(d + 4, c.r8(s + 1));
+                orFlags((c.r8(s + 2) >> 7) & 1);
+                c.w8(d + 8, c.r8(s + 2) & 0x7f);
+                orFlags((c.r8(s + 3) >> 5) & 4);
+                orFlags((c.r8(s + 3) >> 3) & 8);
+                orFlags(c.r8(s + 3) & 0x20);
+                c.w8(d + 7, c.r8(s + 3) & 0x1f);
+                orFlags((c.r8(s + 4) >> 6) & 2);
+                c.w8(d + 9, c.r8(s + 4) & 0x7f);
+                c.w8(d + 0xa, c.r8(s + 5));
+                c.w8(d + 0xb, c.r8(s + 6));
+                c.w8(d + 0xc, (c.r8(s + 7) >> 4) & 0xf);
+                c.w8(d + 0xd, c.r8(s + 7) & 7);
+                c.w32(d, c.r32(d) | ((c.r8(s + 7) << 1) & 0x10));
+                c.w8(d + 5, c.r8(s + 8) & 0x7f);
+                c.w8(d + 6, c.r8(s + 9) & 0x7f);
+                return c.ret(d);
+            }
+            if (type == 2)
+            {
+                c.w32(d + 4, (c.r8(s + 1) << 8) | c.r8(s + 2));
+                orFlags((c.r8(s + 3) >> 7) & 1);
+                c.w8(d + 0xb, c.r8(s + 3) & 0x7f);
+                orFlags((c.r8(s + 4) >> 5) & 4);
+                orFlags((c.r8(s + 4) >> 3) & 8);
+                orFlags(c.r8(s + 4) & 0x20);
+                c.w8(d + 0xa, c.r8(s + 4) & 0x1f);
+                orFlags((c.r8(s + 5) >> 6) & 2);
+                c.w8(d + 0xc, c.r8(s + 5) & 0x7f);
+                c.w8(d + 0xd, c.r8(s + 6));
+                c.w8(d + 0xe, c.r8(s + 7));
+                c.w8(d + 0xf, (c.r8(s + 8) >> 4) & 0xf);
+                c.w8(d + 0x10, c.r8(s + 8) & 7);
+                c.w32(d, c.r32(d) | ((c.r8(s + 8) << 1) & 0x10));
+                c.w8(d + 8, c.r8(s + 9) & 0x7f);
+                c.w8(d + 9, c.r8(s + 0xa) & 0x7f);
+                return c.ret(d);
+            }
+            c.ret(type);
+        }
+        // GetDataFromHD(request, -, hd, bd): a program's (request +5) split (+6) of an HD looked up into gDataFromHD
+        // (+0 the programs, +4 the program, +8 the split, +0xc.. its parameters, +0x20 its sample set and +0x24 its
+        // count, +0x26 its sample numbers, +0x3c / +0x44 the samples' and VAGs' tables, +0x48 each sample's 20 bytes,
+        // its VAG's address in the BD at +0xc), through the module's chunk buffers.
+        void GetDataFromHD(Call &c)
+        {
+            const uint32_t request = c.arg(0), hd = c.arg(2), bd = c.arg(3);
+            c.call(memset_, {gDataFromHD, 0, 0xe8});
+            c.call(memmove_, {bufHdChunk_10, hd + 0x10, 0x24});
+            c.call(memmove_, {bufPrgChunk_11, hd + c.r32(bufHdChunk_10 + 0x14), 0x10});
+            c.call(memmove_, {bufSampleSetChunk_12, hd + c.r32(bufHdChunk_10 + 0x18), 0x10});
+            c.call(memmove_, {bufSampleChunk_13, hd + c.r32(bufHdChunk_10 + 0x1c), 0x10});
+            c.call(memmove_, {bufVagInfoChunk_14, hd + c.r32(bufHdChunk_10 + 0x20), 0x10});
+            c.w32(gDataFromHD, c.r32(bufPrgChunk_11 + 0xc));
+            const uint32_t programs = hd + c.r32(bufHdChunk_10 + 0x14);
+            c.w32(gDataFromHD + 4, programs + c.r32(programs + 0x10 + static_cast<uint32_t>(c.s8(request + 5)) * 4));
+            c.call(memmove_, {bufProgramParam_15, c.r32(gDataFromHD + 4), 0x24});
+            c.w32(gDataFromHD + 8, c.r32(gDataFromHD + 4) + c.r32(bufProgramParam_15) +
+                                       static_cast<uint32_t>(c.s8(request + 6)) * c.r8(bufProgramParam_15 + 5));
+            for (uint32_t k = 0; k < 6; ++k)
+                c.w8(gDataFromHD + 0xc + k, c.r8(bufProgramParam_15 + 4 + k));
+            c.call(memmove_, {bufSplitBlock_16, c.r32(gDataFromHD + 8), 0x14});
+            c.w16(gDataFromHD + 0x12, c.r16(bufSplitBlock_16));
+            c.w8(gDataFromHD + 0x14, c.r8(bufSplitBlock_16 + 2));
+            c.w8(gDataFromHD + 0x15, c.r8(bufSplitBlock_16 + 4));
+            c.w8(gDataFromHD + 0x16, c.r8(bufSplitBlock_16 + 5));
+            for (uint32_t k = 0; k < 4; ++k)
+                c.w8(gDataFromHD + 0x17 + k, c.r8(bufSplitBlock_16 + 0x10 + k));
+            c.w32(gDataFromHD + 0x1c, c.r32(bufSampleSetChunk_12 + 0xc));
+            const uint32_t sets = hd + c.r32(bufHdChunk_10 + 0x18);
+            c.w32(gDataFromHD + 0x20, sets + c.r32(sets + 0x10 + c.r16(gDataFromHD + 0x12) * 4));
+            c.call(memmove_, {bufSampleSetParam_17, c.r32(gDataFromHD + 0x20), 4});
+            c.w8(gDataFromHD + 0x24, c.r8(bufSampleSetParam_17 + 3));
+            uint32_t p = c.r32(gDataFromHD + 0x20) + 4;
+            for (uint32_t i = 0; i < c.r8(gDataFromHD + 0x24); ++i, p += 2)
+                c.call(memmove_, {gDataFromHD + 0x26 + 2 * i, p, 2});
+            c.w32(gDataFromHD + 0x38, c.r32(bufSampleChunk_13 + 0xc));
+            c.w32(gDataFromHD + 0x3c, hd + c.r32(bufHdChunk_10 + 0x1c) + ((c.r32(gDataFromHD + 0x38) + 1) << 2) + 0x10);
+            c.w32(gDataFromHD + 0x40, c.r32(bufVagInfoChunk_14 + 0xc));
+            c.w32(gDataFromHD + 0x44, hd + c.r32(bufHdChunk_10 + 0x20) + ((c.r32(gDataFromHD + 0x40) + 1) << 2) + 0x10);
+            for (uint32_t i = 0; i < c.r8(gDataFromHD + 0x24); ++i)
+            {
+                const uint32_t index = c.r16(gDataFromHD + 0x26 + 2 * i);
+                c.call(memmove_, {bufSampleParam_18, c.r32(gDataFromHD + 0x3c) + index * 42, 0x2a});
+                const uint32_t e = gDataFromHD + 0x48 + i * 20;
+                c.w8(e + 0, c.r8(bufSampleParam_18 + 0xb));
+                c.w8(e + 1, c.r8(bufSampleParam_18 + 0xc));
+                c.w8(e + 2, c.r8(bufSampleParam_18 + 0xd));
+                c.w8(e + 3, c.r8(bufSampleParam_18 + 0x10));
+                c.w16(e + 4, c.r16(bufSampleParam_18 + 0x12));
+                c.w16(e + 6, c.r16(bufSampleParam_18 + 0x14));
+                c.w8(e + 8, c.r8(bufSampleParam_18 + 0x29));
+                c.call(memmove_, {bufVagParam_19, c.r32(gDataFromHD + 0x44) + c.r16(bufSampleParam_18) * 8, 8});
+                c.w32(e + 0xc, c.r32(bufVagParam_19) + bd);
+                c.w16(e + 0x10, c.r16(bufVagParam_19 + 4));
+                c.w8(e + 0x12, c.r8(bufVagParam_19 + 6));
+            }
+            c.ret(0);
+        }
+        void PrintDataFromHD(Call &c) { c.ret(c.r8(c.arg(0) + 0x24)); }
+
+        // CpInitCapcomSoundDriver: libsd started (-1 when it fails), both cores silent and keyed off, the SPU2's
+        // interrupts on, each core's effect area at its end (the driver's parameters) with no effect, the master
+        // volumes up, effect returns 0, every JLS cleared, effects and noise clock enabled.
+        void CpInitCapcomSoundDriver(Call &c)
+        {
+            c.call(fn::CpInitGvar, {});
+            c.call(CpuDisableIntr, {});
+            if (c.call(sceSdInit, {0}) != 0)
+                return c.ret(0xffffffffu);
+            c.call(fn::CpSetCoreMasterVol, {0, 0, 0, 0});
+            c.call(fn::CpSetCoreMasterVol, {1, 0, 0, 0});
+            c.call(fn::CpAllSlotKeyOff, {});
+            c.call(CpuEnableIntr, {});
+            c.call(EnableIntr, {0x24});
+            c.call(EnableIntr, {0x28});
+            c.call(EnableIntr, {9});
+            for (uint32_t core = 0; core < 2; ++core)
+            {
+                c.call(fn::CpSetADREffectWorkEnd, {core, c.r32(c.r32(gDriveTHParam + 4) + 4 * core)});
+                const uint32_t a = gEffectAtr + 20 * core;
+                c.w32(a + 4, 0x100);
+                c.w16(a + 8, 0);
+                c.w16(a + 0xa, 0);
+                c.w32(a + 0xc, 0);
+                c.w32(a + 0x10, 0);
+                c.call(fn::CpSetCoreEffectAttr, {core});
+            }
+            c.call(fn::CpSetCoreMasterVol, {0, 0x3fff, 0x3fff, 0});
+            c.call(fn::CpSetCoreMasterVol, {1, 0x3fff, 0x3fff, 0});
+            c.call(fn::CpSetCoreEffectRetVol, {0, 0, 0});
+            c.call(fn::CpSetCoreEffectRetVol, {1, 0, 0});
+            c.call(fn::CpClearJLS, {0xffffffffu});
+            c.call(sceSdSetCoreAttr, {2, 1});
+            c.call(sceSdSetCoreAttr, {3, 1});
+            c.call(sceSdSetCoreAttr, {10, 0x880});
+            c.ret(0);
+        }
+
+        // --- The modules' contexts: Sony's sequencer (gMidiCtx: one port group, four MIDI players in gMidiEnv
+        // (0x228 bytes each) writing to the song stream), its synthesizer (gSynthCtx: the song and sound effect
+        // streams, gSynthEnv), the stream input (gMSinCtx: the sound effect stream).
+        void CpInitModuleContext(Call &c)
+        {
+            c.w32(gMidiStreamBf_Song, 0x408);
+            c.w32(gMidiStreamBf_Song + 4, 0);
+            c.w32(gMidiStreamBf_SE, 0x408);
+            c.w32(gMidiStreamBf_SE + 4, 0);
+            c.w32(gMidiCtx, 2);
+            c.w32(gMidiCtx + 4, gMidiGrp);
+            c.w32(gMidiCtx + 0x10, 0);
+            c.w32(gMidiCtx + 0xc, 0);
+            c.w32(gMidiGrp, 8);
+            c.w32(gMidiGrp + 4, gMidInBfCtx);
+            c.w32(gMidiGrp + 8, 1);
+            c.w32(gMidiGrp + 0xc, gMOutBfCtx);
+            for (uint32_t k = 0; k < 4; ++k)
+            {
+                c.w32(gMidInBfCtx + 16 * k, 0);
+                c.w32(gMidInBfCtx + 16 * k + 4, 0);
+                c.w32(gMidInBfCtx + 16 * k + 8, 0);
+                c.w32(gMidInBfCtx + 16 * k + 0xc, gMidiEnv + 0x228 * k);
+            }
+            c.w32(gMOutBfCtx, 0);
+            c.w32(gMOutBfCtx + 4, gMidiStreamBf_Song);
+            c.w32(gSynthCtx, 1);
+            c.w32(gSynthCtx + 4, gSynthGrp);
+            c.w32(gSynthCtx + 0x10, 0);
+            c.w32(gSynthCtx + 0xc, 0);
+            c.w32(gSynthGrp, 4);
+            c.w32(gSynthGrp + 4, gSInBfCtx);
+            c.w32(gSInBfCtx, 0);
+            c.w32(gSInBfCtx + 4, gMidiStreamBf_Song);
+            c.w32(gSInBfCtx + 8, 0);
+            c.w32(gSInBfCtx + 0xc, gSynthEnv);
+            c.w32(gSInBfCtx + 0x10, 0);
+            c.w32(gSInBfCtx + 0x14, gMidiStreamBf_SE);
+            c.w32(gSInBfCtx + 0x18, 0);
+            c.w32(gSInBfCtx + 0x1c, gSynthEnv + 0x518);
+            c.w32(gMSinCtx, 2);
+            c.w32(gMSinCtx + 4, gMSInGrp);
+            c.w32(gMSinCtx + 0x10, 0);
+            c.w32(gMSinCtx + 0xc, 0);
+            c.w32(gMSInGrp, 0);
+            c.w32(gMSInGrp + 4, 0);
+            c.w32(gMSInGrp + 8, 1);
+            c.w32(gMSInGrp + 0xc, gMSInCtx);
+            c.w32(gMSInCtx, 0);
+            c.w32(gMSInCtx + 4, gMidiStreamBf_SE);
+            c.ret(gMidiStreamBf_SE);
+        }
+        // CpInitHardSynth: the synthesizer started (its tick 0x1047), its two ports' states reset, its voice stats
+        // kept in gSynVstat, every voice of core 1 reserved for the driver. -1 when it failed.
+        void CpInitHardSynth(Call &c)
+        {
+            uint32_t result = 0xffffffffu;
+            if (c.call(sceHSyn_Init, {gSynthCtx, 0x1047}) == 0)
+            {
+                c.w8(gSynthEnv, 0);
+                c.w8(gSynthEnv + 1, 0x30);
+                for (uint32_t off = 4; off <= 0x10; off += 4)
+                    c.w32(gSynthEnv + off, 0);
+                c.w8(gSynthEnv + 0x518, 0);
+                c.w8(gSynthEnv + 0x519, 0x18);
+                for (uint32_t off = 0x51c; off <= 0x528; off += 4)
+                    c.w32(gSynthEnv + off, 0);
+                c.call(sceHSyn_SetVoiceStatBuffer, {gSynVstat});
+                result = 0;
+            }
+            iop::Locals request(c, 0x10);
+            c.w32(request.base + 8, 0);
+            c.w32(request.base + 0xc, 0xffffffffu);
+            c.call(fn::CpSelectReserveVoice, {request.base});
+            c.ret(result);
+        }
+        // CpInitMidiSeqencer: the sequencer started (tick 0x1047), each player's channels and master on output 0,
+        // its meta and loop callbacks the driver's. -1 when it failed.
+        void CpInitMidiSeqencer(Call &c)
+        {
+            if (c.call(sceMidi_Init, {gMidiCtx, 0x1047}) != 0)
+                return c.ret(0xffffffffu);
+            for (uint32_t ch = 0; ch < 16; ++ch)
+                for (uint32_t k = 0; k < 4; ++k)
+                    c.w16(gMidiEnv + 0x228 * k + 0x10 + 2 * ch, 1);
+            for (uint32_t k = 0; k < 4; ++k)
+            {
+                const uint32_t p = gMidiEnv + 0x228 * k;
+                c.w16(p + 0x30, 1);
+                c.w32(p + 0x34, 0);
+                c.w32(p + 0x38, gMidiStreamBf_Song);
+                c.w32(p + 0x3c, fn::_metaMsgCB);
+                c.w32(p + 0x40, gMidiStreamBf_Song);
+                c.w32(p + 0x44, 0);
+                c.w32(p + 0x48, gMidiStreamBf_Song);
+                c.w32(p + 0x4c, fn::_repeatCB);
+                c.w32(p + 0x50, gMidiStreamBf_Song);
+            }
+            c.ret(0);
+        }
+        void CpInitModmsin(Call &c) { c.ret(c.call(sceMSIn_Init, {gMSinCtx}) != 0 ? 0xffffffffu : 0); }
+        // CpGetgIOPStatAddress(request): the EE's status buffer kept (request +8); the driver's status block.
+        void CpGetgIOPStatAddress(Call &c)
+        {
+            c.w32(gAdrEEStat, c.r32(c.arg(0) + 8));
+            c.ret(gIOPStat);
+        }
+        // CpSelectReserveVoice(request): the cores' reserved voice masks (request +8, +0xc) given to the synthesizer:
+        // 0, or -1 when it refused.
+        void CpSelectReserveVoice(Call &c)
+        {
+            iop::Locals masks(c, 8);
+            c.w32(masks.base, c.r32(c.arg(0) + 8));
+            c.w32(masks.base + 4, c.r32(c.arg(0) + 0xc));
+            c.ret(c.call(sceHSyn_SetReservVoice, {masks.base}) == 0 ? 0 : 0xffffffffu);
+        }
+        // CpGetStatusFlag(jam): a JLS's status word (gJamTB: 32 of 0xb0 bytes, +0xac); 0 out of range.
+        void CpGetStatusFlag(Call &c)
+        {
+            const int32_t jam = c.sarg(0);
+            c.ret(jam >= 0 && jam < 0x20 ? c.r32(gJamTB + 0xb0 * static_cast<uint32_t>(jam) + 0xac) : 0);
+        }
+        // CpGetStatusParam: the BGM and SE master volumes and the output mode, in gSndDrvParam.
+        void CpGetStatusParam(Call &c)
+        {
+            c.w32(gSndDrvParam, c.r32(gBGMMasterVol));
+            c.w32(gSndDrvParam + 4, c.r32(gSEMasterVol));
+            c.w32(gSndDrvParam + 8, c.r32(gOutputMode));
+            c.ret(gSndDrvParam);
+        }
+
+        // --- The SPU2's master, input and mixing settings kept (gSPU2Reg) and put back.
+        constexpr uint32_t kSavedParams[10] = {0x980, 0xa80, 0x981, 0xa81, 0xf80, 0x1080, 0xf81, 0x1081, 0x800, 0x801};
+        constexpr uint32_t kSavedSwitches[8] = {0x1800, 0x1a00, 0x1801, 0x1a01, 0x1900, 0x1b00, 0x1901, 0x1b01};
+        void CpSaveSPU2Register(Call &c)
+        {
+            for (uint32_t k = 0; k < 10; ++k)
+                c.w16(gSPU2Reg + 2 * k, c.call(sceSdGetParam, {kSavedParams[k]}));
+            for (uint32_t k = 0; k < 8; ++k)
+                c.w32(gSPU2Reg + 0x20 + 4 * k, c.call(sceSdGetSwitch, {kSavedSwitches[k]}));
+            c.ret(0);
+        }
+        void CpRestoreSPU2Register(Call &c)
+        {
+            for (uint32_t k = 0; k < 10; ++k)
+                c.call(sceSdSetParam, {kSavedParams[k], c.r16(gSPU2Reg + 2 * k)});
+            for (uint32_t k = 0; k < 8; ++k)
+                c.call(sceSdSetSwitch, {kSavedSwitches[k], c.r32(gSPU2Reg + 0x20 + 4 * k)});
+            c.ret(0);
+        }
+
+        // CpSifDmaTransIOPToEE(request: +8 source, +0xc destination, +0x10 size, +0x14 attribute, +0x18 mode): IOP
+        // memory sent to the EE (sceSifSetDma, retried until it is queued). -1 too large, -2 a bad mode.
+        void CpSifDmaTransIOPToEE(Call &c)
+        {
+            const uint32_t r = c.arg(0);
+            if (0xffff0u < c.r32(r + 0x10))
+                return c.ret(0xffffffffu);
+            if (!(c.r32(r + 0x18) < 2))
+                return c.ret(0xfffffffeu);
+            for (int attempt = 0;; ++attempt)
+            {
+                for (uint32_t k = 0; k < 4; ++k)
+                    c.w32(gTransDmaDataIOPToEE + 4 * k, c.r32(r + 8 + 4 * k));
+                c.call(FlushDcache, {});
+                c.call(CpuDisableIntr, {});
+                c.w32(gTransDmaDataIOPToEECueNo, c.call(sceSifSetDma, {gTransDmaDataIOPToEE, 1}));
+                c.call(CpuEnableIntr, {});
+                if (c.r32(gTransDmaDataIOPToEECueNo))
+                    break;
+                if (attempt > 1000)
+                    throw std::runtime_error("SNDDRVCD: sceSifSetDma never queues the transfer");
+                c.call(fn::CpIOPWait, {1000});
+            }
+            c.ret(c.r32(gTransDmaDataIOPToEECueNo) ? 0 : 0xfffffffdu);
+        }
+        // CpTransDma_IOPToEE(source, destination, size, attribute, mode): the same through the module's request.
+        void CpTransDma_IOPToEE(Call &c)
+        {
+            for (int k = 0; k < 5; ++k)
+                c.w32(jc_48 + 8 + 4 * k, c.arg(k));
+            c.ret(c.call(fn::CpSifDmaTransIOPToEE, {jc_48}) ? 0xffffffffu : 0);
+        }
+        void CpGetHSynVoiceStat(Call &c) { c.ret(gSynVstat); }
+        void CpGetSECoreKeyOnStatus(Call &c) { c.ret(gSEKeyOnSwBuf); }
+        // CpInitSnddrv: the timer stopped, everything set up again, every JLS cleared, the timer started.
+        void CpInitSnddrv(Call &c)
+        {
+            c.call(fn::CpStopTimer, {});
+            c.call(fn::CpInitCapcomSoundDriver, {});
+            c.call(fn::CpInitModuleContext, {});
+            c.call(fn::CpInitHardSynth, {});
+            c.call(fn::CpInitMidiSeqencer, {});
+            c.call(fn::CpInitModmsin, {});
+            c.w32(gCounter_4ms, 0);
+            c.w32(gCounter_8ms, 0);
+            c.w32(gCounter_16ms, 0);
+            c.call(fn::CpClearJLS, {0xffffffffu});
+            c.call(fn::CpStartTimer, {});
+            c.ret(0);
+        }
+
+        // CpRegisterJLS(set, n): a jam load set copied into gJamTB[n]. CpClearJLS(n): one cleared, or all with -1.
+        void CpRegisterJLS(Call &c)
+        {
+            const uint32_t set = c.arg(0);
+            const int32_t n = c.sarg(1);
+            if (set == 0 || n < 0 || n >= 0x20)
+                return c.ret(0xffffffffu);
+            c.call(memcpy_, {gJamTB + 0xb0u * n, set, 0xb0});
+            c.ret(0);
+        }
+        void CpClearJLS(Call &c)
+        {
+            const int32_t n = c.sarg(0);
+            if (n == -1)
+            {
+                for (uint32_t k = 0; k < 0x20; ++k)
+                    c.call(fn::CrearJamLoadSet, {gJamTB + 0xb0u * k});
+                return c.ret(0);
+            }
+            if (n < 0 || n >= 0x20)
+                return c.ret(0xffffffffu);
+            c.call(fn::CrearJamLoadSet, {gJamTB + 0xb0u * n});
+            c.ret(0);
+        }
+
+        // A jam load set's entry: +0x80 bank data (BD), +0x88 header (HD), +0x8c sequence (SQ), +0xa8 synth port,
+        // +0xa9 bank number, +0xaa MIDI player, +0xac connected flags (1 HD/BD in the synth, 2 SQ in a player).
+        uint32_t jamEntry(Call &c, uint32_t request) { return gJamTB + 0xb0u * c.r32(request); }
+        // CpConnectHdWithBD(&n): the set's HD and BD loaded into its synth port. -1 one is missing, -2 refused.
+        void CpConnectHdWithBD(Call &c)
+        {
+            const uint32_t e = jamEntry(c, c.arg(0));
+            const uint32_t hd = c.r32(e + 0x88), bd = c.r32(e + 0x80);
+            const uint32_t port = c.s8(e + 0xa8), bank = c.s8(e + 0xa9);
+            if (hd == 0 || bd == 0)
+                return c.ret(0xffffffffu);
+            if (c.call(sceHSyn_Load, {gSynthCtx, port, hd, bd, bank}))
+                return c.ret(0xfffffffeu);
+            c.w32(e + 0xac, c.r32(e + 0xac) | 1);
+            c.ret(0);
+        }
+        // CpConnectSqWithSlot(&n): the set's SQ given to its MIDI player (gBGMReqTablePtr[player] = the set).
+        // -1 the player is busy (its stream flag 2), -2 refused.
+        void CpConnectSqWithSlot(Call &c)
+        {
+            const uint32_t e = jamEntry(c, c.arg(0));
+            const uint32_t sq = c.r32(e + 0x8c);
+            const uint32_t player = c.s8(e + 0xaa);
+            const uint32_t slot = (player << 4) + c.r32(c.r32(gMidiCtx + 4) + 4);
+            auto busy = [&] { return (c.r32(c.r32(slot + 0xc) + 0xc) & 2) != 0; };
+            if (busy())
+                return c.ret(0xffffffffu);
+            c.w32(slot + 4, sq);
+            if (busy()) // the module waits for the flag to clear; nothing here could set it
+                throw std::runtime_error("SNDDRVCD: CpConnectSqWithSlot waits on a busy MIDI player");
+            if (c.call(sceMidi_Load, {gMidiCtx, player}))
+                return c.ret(0xfffffffeu);
+            c.w32(e + 0xac, c.r32(e + 0xac) | 2);
+            c.w32(gBGMReqTablePtr + 4 * player, e);
+            c.ret(0);
+        }
+
+        // Cp{Sq,Hd,SDT}LoadToIOP(&n): the set's file (its name at +0 plus an extension) read whole into the set's
+        // buffer, the size kept, the loaded flag set; the receiving thread raised to 0x51 meanwhile, 0x1b after.
+        // -1 no name or buffer, -5 the priority not changed. The module retries open and read forever.
+        void loadToIOP(Call &c, uint32_t bufferAt, uint32_t sizeAt, uint32_t flag, uint32_t extension)
+        {
+            const uint32_t e = jamEntry(c, c.arg(0));
+            const uint32_t buffer = c.r32(e + bufferAt);
+            if (c.s8(e) == 0 || buffer == 0)
+                return c.ret(0xffffffffu);
+            c.call(strcat_, {e, extension});
+            if (c.call(ChangeThreadPriority, {c.r32(gIOPComRecieveTHID), 0x51}))
+                return c.ret(0xfffffffbu);
+            const uint32_t fd = c.call(ioOpen, {e, 1});
+            if (static_cast<int32_t>(fd) < 0)
+                throw std::runtime_error("SNDDRVCD: a sound file does not open (the module retries forever)");
+            c.w32(e + sizeAt, c.call(fn::CpGetFileSize, {fd}));
+            if (static_cast<int32_t>(c.call(ioRead, {fd, buffer, c.r32(e + sizeAt)})) < 0)
+                throw std::runtime_error("SNDDRVCD: a sound file does not read (the module retries forever)");
+            c.w32(e + 0xac, c.r32(e + 0xac) | flag);
+            c.call(ioClose, {fd});
+            if (c.call(strrchr_, {e, '.'}))
+                c.w8(c.call(strrchr_, {e, '.'}), 0);
+            if (c.call(ChangeThreadPriority, {c.r32(gIOPComRecieveTHID), 0x1b}))
+                return c.ret(0xfffffffbu);
+            c.ret(0);
+        }
+        void CpSqLoadToIOP(Call &c) { loadToIOP(c, 0x8c, 0xa0, 4, 0x660c0); }
+        void CpHdLoadToIOP(Call &c) { loadToIOP(c, 0x80, 0x94, 8, 0x660c4); }
+        void CpSDTLoadToIOP(Call &c) { loadToIOP(c, 0x90, 0xa4, 0x20, 0x660c8); }
+
+        // CpSendWaveToSPU2(&n): the set's bank data file read in chunks (+0x98 bytes) through its buffer (+0x84)
+        // and sent to SPU2 memory at +0x88 on DMA channel 0, each send waited for. -1 no name, buffer or chunk
+        // size, -5 a send refused (the file left open), -7 the priority of the second receiving thread not changed.
+        void CpSendWaveToSPU2(Call &c)
+        {
+            const uint32_t e = jamEntry(c, c.arg(0));
+            const uint32_t buffer = c.r32(e + 0x84), chunk = c.r32(e + 0x98);
+            uint32_t spu = c.r32(e + 0x88);
+            if (c.s8(e) == 0 || buffer == 0 || chunk == 0)
+                return c.ret(0xffffffffu);
+            c.call(strcat_, {e, 0x660d0});
+            if (c.call(ChangeThreadPriority, {c.r32(gIOPComRecieve_2THID), 0x51}))
+                return c.ret(0xfffffff9u);
+            const uint32_t fd = c.call(ioOpen, {e, 1});
+            if (static_cast<int32_t>(fd) < 0)
+                throw std::runtime_error("SNDDRVCD: a wave file does not open (the module retries forever)");
+            const int32_t size = static_cast<int32_t>(c.call(fn::CpGetFileSize, {fd}));
+            const int32_t whole = size / static_cast<int32_t>(chunk);
+            const uint32_t rest = static_cast<uint32_t>(size) - chunk * static_cast<uint32_t>(whole);
+            auto send = [&](uint32_t bytes) {
+                if (static_cast<int32_t>(c.call(ioRead, {fd, buffer, bytes})) < 0)
+                    throw std::runtime_error("SNDDRVCD: a wave file does not read (the module retries forever)");
+                if (static_cast<int32_t>(c.call(sceSdVoiceTrans, {0, 0, buffer, spu, bytes})) < 0)
+                    return false;
+                c.call(sceSdVoiceTransStatus, {0, 1});
+                return true;
+            };
+            for (int32_t k = 0; k < whole; ++k, spu += chunk)
+                if (!send(chunk))
+                    return c.ret(0xfffffffbu);
+            if (rest != 0 && !send(rest))
+                return c.ret(0xfffffffbu);
+            c.call(ioClose, {fd});
+            c.w32(e + 0xac, c.r32(e + 0xac) | 0x10);
+            if (c.call(strrchr_, {e, '.'}))
+                c.w8(c.call(strrchr_, {e, '.'}), 0);
+            if (c.call(ChangeThreadPriority, {c.r32(gIOPComRecieve_2THID), 0x1b}))
+                return c.ret(0xfffffff9u);
+            c.ret(0);
+        }
+        // CpSendDataIOPToSPU2(request: +8 IOP source, +0xc SPU2 destination, +0x10 size): one send on channel 0,
+        // waited for. -1 a field is zero, -3 refused.
+        void CpSendDataIOPToSPU2(Call &c)
+        {
+            const uint32_t r = c.arg(0);
+            const uint32_t from = c.r32(r + 8), to = c.r32(r + 0xc), size = c.r32(r + 0x10);
+            if (from == 0 || to == 0 || size == 0)
+                return c.ret(0xffffffffu);
+            if (static_cast<int32_t>(c.call(sceSdVoiceTrans, {0, 0, from, to, size})) < 0)
+                return c.ret(0xfffffffdu);
+            c.call(sceSdVoiceTransStatus, {0, 1});
+            c.ret(0);
+        }
+
+        // CpSetEffect(request: +8 core, +0xc effect mode, +0x10/+0x14 return volumes, +0x18 0 volumes only, 1 a new
+        // effect: the timer stopped, the core's effect off and silent, gEffectAtr[core] = mode | 0x100 with no
+        // depth, delay or feedback, then set, given its volumes and turned on). -1 not core 0 or 1.
+        void CpSetEffect(Call &c)
+        {
+            const uint32_t r = c.arg(0);
+            const uint32_t core = c.r32(r + 8);
+            if (core != 0 && core != 1)
+                return c.ret(0xffffffffu);
+            const uint32_t core16 = c.r16(r + 8), left = c.r16(r + 0x10), right = c.r16(r + 0x14);
+            switch (c.r32(r + 0x18))
+            {
+            case 0: c.call(fn::CpSetCoreEffectRetVol, {core16, left, right}); break;
+            case 1:
+            {
+                c.call(fn::CpStopTimer, {});
+                c.call(fn::CpSetCoreEffectRetVol, {core16, 0, 0});
+                c.call(sceSdSetCoreAttr, {(core16 | 2) & 0xffff, 0});
+                const uint32_t attr = gEffectAtr + 20 * core;
+                c.w32(attr + 4, c.r32(r + 0xc) | 0x100);
+                c.w16(attr + 8, 0);
+                c.w16(attr + 0xa, 0);
+                c.w32(attr + 0xc, 0);
+                c.w32(attr + 0x10, 0);
+                c.call(fn::CpSetCoreEffectAttr, {core16});
+                c.call(fn::CpSetCoreEffectRetVol, {core16, c.r16(r + 0x10), c.r16(r + 0x14)});
+                c.call(sceSdSetCoreAttr, {(core16 | 2) & 0xffff, 1});
+                c.call(fn::CpStartTimer, {});
+                break;
+            }
+            default: break;
+            }
+            c.ret(0);
+        }
+        // CpSetOutputMode(request: +8 mode): the synthesizer's output mode, kept in gOutputMode when it takes it.
+        void CpSetOutputMode(Call &c)
+        {
+            const uint32_t mode = c.r32(c.arg(0) + 8);
+            const uint32_t v = c.call(sceHSyn_SetOutputMode, {mode});
+            if (v == 0)
+                c.w32(gOutputMode, mode);
+            c.ret(v);
+        }
+
+        // --- The song requests: +0 the MIDI player's request number (gBGMReqTablePtr[n] = the jam load set).
+        uint32_t songSet(Call &c, uint32_t request) { return c.r32(gBGMReqTablePtr + 4 * c.r32(request)); }
+        uint32_t songPlayer(Call &c, uint32_t request) { return c.s8(songSet(c, request) + 0xaa); }
+        bool playerPlaying(Call &c, uint32_t player)
+        {
+            const uint32_t slot = (player << 4) + c.r32(c.r32(gMidiCtx + 4) + 4);
+            return (c.r32(c.r32(slot + 0xc) + 0xc) & 2) != 0;
+        }
+        // CpSqSelectMidiPlayBlock(&n): the set's block (+0xab) selected in its player. -1 refused.
+        void CpSqSelectMidiPlayBlock(Call &c)
+        {
+            const uint32_t set = songSet(c, c.arg(0));
+            c.ret(c.call(sceMidi_SelectMidi, {gMidiCtx, static_cast<uint32_t>(c.s8(set + 0xaa)),
+                                               static_cast<uint32_t>(c.s8(set + 0xab))}) ? 0xffffffffu : 0);
+        }
+        // CpSqSeek(request: +8 location).
+        void CpSqSeek(Call &c)
+        {
+            const uint32_t r = c.arg(0);
+            c.ret(c.call(sceMidi_MidiSetLocation, {gMidiCtx, songPlayer(c, r), c.r32(r + 8)}) ? 0xffffffffu : 0);
+        }
+        // CpSqStart(request: +8 1 to reset the synth's controllers first): -3 the set has no file, -1 playing
+        // already, -2 refused; the set's flag 0x40 set.
+        void CpSqStart(Call &c)
+        {
+            const uint32_t r = c.arg(0);
+            const uint32_t player = songPlayer(c, r);
+            if (c.s8(songSet(c, r)) == 0)
+                return c.ret(0xfffffffdu);
+            if (playerPlaying(c, player))
+                return c.ret(0xffffffffu);
+            if (c.r32(r + 8) == 1)
+                c.call(sceHSyn_ResetAllControler, {gSynthCtx, 0});
+            if (c.call(sceMidi_MidiPlaySwitch, {gMidiCtx, player, 1}))
+                return c.ret(0xfffffffeu);
+            const uint32_t set = songSet(c, r);
+            c.w32(set + 0xac, c.r32(set + 0xac) | 0x40);
+            c.ret(0);
+        }
+        // CpSqStop(request: +8 1 to silence the player, +0xc release rate): -1 not playing, -2 refused; every
+        // one of the 24 slots given a release envelope; the set's flag 0x40 cleared.
+        void CpSqStop(Call &c)
+        {
+            const uint32_t r = c.arg(0);
+            const uint32_t player = songPlayer(c, r);
+            if (!playerPlaying(c, player))
+                return c.ret(0xffffffffu);
+            if (c.call(sceMidi_MidiPlaySwitch, {gMidiCtx, player, 0}))
+                return c.ret(0xfffffffeu);
+            {
+                iop::Locals env(c, 8);
+                const uint8_t bytes[8] = {0, 0x7f, 15, 15, 2, 0x7f, 0, static_cast<uint8_t>(c.r8(r + 0xc))};
+                for (uint32_t k = 0; k < 8; ++k)
+                    c.w8(env.base + k, bytes[k]);
+                for (uint32_t slot = 0; slot < 0x18; ++slot)
+                    c.call(fn::CpSetVPSlotEnvelope, {slot, env.base, 0});
+            }
+            if (c.r32(r + 8) == 1)
+                c.call(sceMidi_MidiVolumeChange, {gMidiCtx, player, 0xff, 0});
+            const uint32_t set = songSet(c, r);
+            c.w32(set + 0xac, c.r32(set + 0xac) & ~0x40u);
+            c.ret(0);
+        }
+        // CpSqSetMasterVolume(request: +8 volume): the synth's song volume; kept in gBGMMasterVol even if refused.
+        void CpSqSetMasterVolume(Call &c)
+        {
+            const uint32_t r = c.arg(0);
+            const uint32_t v = c.call(sceHSyn_SetVolume, {gSynthCtx, 0, c.r16(r + 8)}) ? 0xffffffffu : 0;
+            c.w32(gBGMMasterVol, c.r32(r + 8));
+            c.ret(v);
+        }
+        // CpSqSetChannelVol(request: +8 channel, +0xc volume).
+        void CpSqSetChannelVol(Call &c)
+        {
+            const uint32_t r = c.arg(0);
+            c.ret(c.call(sceMidi_MidiVolumeChange, {gMidiCtx, songPlayer(c, r), c.r8(r + 8), c.r8(r + 0xc)})
+                      ? 0xffffffffu : 0);
+        }
+
+        // CpSqSetChannelRelativeVol(request: +8 channel, +0xc volume), CpSqSetTempo(+8 tempo),
+        // CpSqSetRelativeTempo(+8 tempo): -1 refused. CpSqGetTempo (a byte), CpSqGetRelativeTempo (a halfword).
+        void CpSqSetChannelRelativeVol(Call &c)
+        {
+            const uint32_t r = c.arg(0);
+            c.ret(c.call(sceMidi_MidiSetVolume, {gMidiCtx, songPlayer(c, r), c.r8(r + 8), c.r8(r + 0xc)}) ? 0xffffffffu
+                                                                                                       : 0);
+        }
+        void CpSqSetTempo(Call &c)
+        {
+            const uint32_t r = c.arg(0);
+            c.ret(c.call(sceMidi_MidiSetAbsoluteTempo, {gMidiCtx, songPlayer(c, r), c.r8(r + 8)}) ? 0xffffffffu : 0);
+        }
+        void CpSqGetTempo(Call &c)
+        {
+            c.ret(c.call(sceMidi_MidiGetAbsoluteTempo, {gMidiCtx, songPlayer(c, c.arg(0))}) & 0xff);
+        }
+        void CpSqSetRelativeTempo(Call &c)
+        {
+            const uint32_t r = c.arg(0);
+            c.ret(c.call(sceMidi_MidiSetRelativeTempo, {gMidiCtx, songPlayer(c, r), c.r16(r + 8)}) ? 0xffffffffu : 0);
+        }
+        void CpSqGetRelativeTempo(Call &c)
+        {
+            c.ret(c.call(sceMidi_MidiGetRelativeTempo, {gMidiCtx, songPlayer(c, c.arg(0))}) & 0xffff);
+        }
+        // CpSqCulcTempo(request: +8 tempo, +0xc relative tempo): the tempo they make.
+        void CpSqCulcTempo(Call &c)
+        {
+            const uint32_t r = c.arg(0);
+            c.ret((c.r8(r + 8) * c.r16(r + 0xc)) >> 8);
+        }
+
+        void CpSDTSetMasterVolume(Call &c)
+        {
+            c.w32(gSEMasterVol, c.r32(c.arg(0) + 8));
+            c.ret(0);
+        }
+        void CpBdSetDinamicAllocVoice(Call &c)
+        {
+            c.w32(gSESlot + 0x480, c.r32(c.arg(0) + 8) + 0x18);
+            c.ret(0);
+        }
+
+        // CpBdStopSE(request: +0 the set, +8 the sound effect's number): the set's SDT (+0x90) holds 16-byte records,
+        // each effect a run of them (flag 4: another follows). Every record of the effect that starts voices (type 1)
+        // has its voices (the core-1 slots from 0x18 + its first, its count + 1 of them) marked free and keyed off,
+        // then 100 us waited (DelayThread: the function sleeps there, in the compiled frame below).
+        constexpr iop::Frame kStopSE{0x68, 0x10};
+        constexpr uint32_t kStopSEResume = 0x625a8; // after DelayThread
+        // From the record v34 (+0x34) of v54 (+0x54) of the effect starting at v50 (+0x50) in the SDT at +0x38.
+        void stopSERecords(Call &c, uint32_t fp)
+        {
+            for (;; c.w32(fp + 0x34, c.r32(fp + 0x34) + 1))
+            {
+                const int32_t k = c.s32(fp + 0x34);
+                if (!(k < c.s32(fp + 0x54)))
+                    break;
+                const uint32_t record = ((c.r32(fp + 0x50) + k) << 4) + c.r32(fp + 0x38);
+                for (uint32_t b = 0; b < 16; b += 4)
+                    c.w32(fp + 0x40 + b, c.r32(record + b));
+                c.call(fn::TransrateEESE_IOPSE, {fp + 0x40, fp + 0x18});
+                if (c.r32(fp + 0x40) != 1)
+                    continue;
+                const uint32_t first = static_cast<uint16_t>(c.s8(fp + 0x1f) + 0x18);
+                c.w16(fp + 0x30, first);
+                uint32_t mask = 0;
+                c.w32(fp + 0x5c, 0);
+                for (int32_t v = 0; v < c.s8(fp + 0x25) + 1; ++v)
+                {
+                    c.w32(fp + 0x58, v);
+                    const uint32_t voice = c.call(fn::CpGetVoiceNoFromVoice, {first});
+                    mask |= 1u << ((voice & 0xffff) + v);
+                    c.w32(fp + 0x5c, mask);
+                    c.w8(gSESlot + 24 * (static_cast<int16_t>(first) + v), 0);
+                }
+                c.w32(fp + 0x58, c.s8(fp + 0x25) + 1);
+                c.call(fn::CpSetSWVoiceKeyOff, {0x8001, mask});
+                uint32_t ignored;
+                if (!iop::wait(c, DelayThread, {100}, kStopSEResume, ignored))
+                    return;
+            }
+            kStopSE.leave(c, c.r32(fp + 0x14));
+        }
+        void CpBdStopSE(Call &c)
+        {
+            const uint32_t fp = kStopSE.enter(c, kGp, 1);
+            c.w32(fp + 0x14, 0);
+            const uint32_t request = c.r32(fp + 0x68);
+            const uint32_t sdt = c.r32(jamEntry(c, request) + 0x90);
+            c.w32(fp + 0x38, sdt);
+            uint32_t at = 0;
+            auto flags = [&](uint32_t index) {
+                c.call(fn::TransrateEESE_IOPSE, {(index << 4) + sdt, fp + 0x18});
+                return c.r32(fp + 0x18);
+            };
+            for (uint32_t effect = 0; effect < c.r32(request + 8); ++effect) // skip the effects before it
+                while (flags(at++) & 4)
+                    ;
+            c.w32(fp + 0x50, at);
+            uint32_t records = 1;
+            while (flags(at + records - 1) & 4)
+                ++records;
+            c.w32(fp + 0x54, records);
+            c.w32(fp + 0x34, 0);
+            stopSERecords(c, fp);
+        }
+        void CpBdStopSEResume(Call &c)
+        {
+            const uint32_t fp = iop::Frame::at(c);
+            c.w32(fp + 0x34, c.r32(fp + 0x34) + 1);
+            stopSERecords(c, fp);
+        }
+
+        // CpCall_EESndDriver(command, data): a 0x1xxxx command sent to the EE's sound driver (its 32 bytes of data,
+        // 4 bytes back in gIOP_RetBuf, waited for); gIOP_RetBuf. The module waits for a call still in progress.
+        void CpCall_EESndDriver(Call &c)
+        {
+            const uint32_t command = c.arg(0), data = c.arg(1);
+            if (c.call(sceSifCheckStatRpc, {gIOP_CliendData}) == 1)
+                throw std::runtime_error("SNDDRVCD: an EE sound driver call still in progress");
+            if ((command & 0xffff0000u) == 0x10000)
+            {
+                c.call(sceSifSetDChain, {});
+                c.call(sceSifCallRpc, {gIOP_CliendData, command, 0, data, 0x20, gIOP_RetBuf, 4, 0, 0});
+            }
+            c.ret(gIOP_RetBuf);
+        }
+
         void CpGetVPSlotNowEnvlopeVal(Call &c)
         {
             c.ret(c.call(sceSdGetParam, {(CpSlot2Voice(c.arg(0) & 0xffff) | 0x500) & 0xffff}) & 0xffff);
@@ -566,5 +1485,55 @@ namespace oni::drivers
         iop::bind(host, 0x5c2a4, [](Call &c) { setSlotAddress(c, 0x2140); });
         iop::bind(host, 0x5c308, [](Call &c) { getSlotAddress(c, 0x2140); });
         iop::bind(host, 0x5c360, [](Call &c) { getSlotAddress(c, 0x2240); });
+        iop::bind(host, 0x5c3c0, _metaMsgCB);
+        iop::bind(host, 0x5c3f8, _repeatCB);
+        iop::bind(host, 0x5c424, CrearJamLoadSet);
+        iop::bind(host, 0x5c504, TransrateEESE_IOPSE);
+        iop::bind(host, 0x5ca3c, GetDataFromHD);
+        iop::bind(host, 0x5d1a0, PrintDataFromHD);
+        iop::bind(host, 0x5d200, CpInitCapcomSoundDriver);
+        iop::bind(host, 0x5d3d8, CpInitModuleContext);
+        iop::bind(host, 0x5d670, CpInitHardSynth);
+        iop::bind(host, 0x5d77c, CpInitMidiSeqencer);
+        iop::bind(host, 0x5daa4, CpInitModmsin);
+        iop::bind(host, 0x5db20, CpGetgIOPStatAddress);
+        iop::bind(host, 0x5db68, CpSelectReserveVoice);
+        iop::bind(host, 0x5dc04, CpGetStatusFlag);
+        iop::bind(host, 0x5dcac, CpGetStatusParam);
+        iop::bind(host, 0x5dd30, CpSaveSPU2Register);
+        iop::bind(host, 0x5dea4, CpRestoreSPU2Register);
+        iop::bind(host, 0x5e060, CpSifDmaTransIOPToEE);
+        iop::bind(host, 0x5e214, CpTransDma_IOPToEE);
+        iop::bind(host, 0x5e2d8, CpGetHSynVoiceStat);
+        iop::bind(host, 0x5e304, CpGetSECoreKeyOnStatus);
+        iop::bind(host, 0x5e330, CpInitSnddrv);
+        iop::bind(host, 0x5e3d8, CpRegisterJLS);
+        iop::bind(host, 0x5e4b8, CpClearJLS);
+        iop::bind(host, 0x5e5f8, CpConnectHdWithBD);
+        iop::bind(host, 0x5e828, CpConnectSqWithSlot);
+        iop::bind(host, 0x5eabc, CpSqLoadToIOP);
+        iop::bind(host, 0x5edc0, CpHdLoadToIOP);
+        iop::bind(host, 0x5f0c4, CpSDTLoadToIOP);
+        iop::bind(host, 0x5f3c8, CpSendWaveToSPU2);
+        iop::bind(host, 0x5f8b8, CpSendDataIOPToSPU2);
+        iop::bind(host, 0x5fa00, CpSetEffect);
+        iop::bind(host, 0x5fcbc, CpSetOutputMode);
+        iop::bind(host, 0x5fd5c, CpSqSelectMidiPlayBlock);
+        iop::bind(host, 0x5fe4c, CpSqSeek);
+        iop::bind(host, 0x5ff1c, CpSqStart);
+        iop::bind(host, 0x600f4, CpSqStop);
+        iop::bind(host, 0x6031c, CpSqSetMasterVolume);
+        iop::bind(host, 0x603bc, CpSqSetChannelVol);
+        iop::bind(host, 0x604a8, CpSqSetChannelRelativeVol);
+        iop::bind(host, 0x60594, CpSqSetTempo);
+        iop::bind(host, 0x60664, CpSqGetTempo);
+        iop::bind(host, 0x60704, CpSqSetRelativeTempo);
+        iop::bind(host, 0x607d0, CpSqGetRelativeTempo);
+        iop::bind(host, 0x60870, CpSqCulcTempo);
+        iop::bind(host, 0x60900, CpSDTSetMasterVolume);
+        iop::bind(host, 0x60968, CpBdSetDinamicAllocVoice);
+        iop::bind(host, 0x62240, CpBdStopSE);
+        iop::bind(host, 0x625a8, CpBdStopSEResume);
+        iop::bind(host, 0x62604, CpCall_EESndDriver);
     }
 } // namespace oni::drivers

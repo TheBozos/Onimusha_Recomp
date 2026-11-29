@@ -41,6 +41,21 @@ namespace oni::iop
         return v0;
     }
 
+    bool wait(Call &call, uint32_t target, std::initializer_list<uint32_t> args, uint32_t resume, uint32_t &result)
+    {
+        auto &c = call.e.cpu;
+        if (args.size() > 4)
+            throw std::runtime_error("a native sound function's blocking call takes at most four arguments");
+        int n = 0;
+        for (const uint32_t v : args)
+            c.gpr[4 + n++] = v;
+        c.gpr[31] = resume;
+        if (!call.e.call(target, resume))
+            return false; // cpu.pc is resume: the host goes on there when the thread wakes
+        result = c.gpr[2];
+        return true;
+    }
+
     bool enabled()
     {
         static const bool on = [] { const char *v = std::getenv("ONI_NATIVE_SOUND"); return !(v && *v == '0'); }();
