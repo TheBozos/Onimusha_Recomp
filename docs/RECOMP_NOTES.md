@@ -978,3 +978,33 @@ below 5). Stage 4 room 7, twelve grounds (G+0x93f9 = 0x287229, 0 to 11):
 - ONI_NATIVE_GIF=compare over the 188 story states: 126,821 sends, 19.5 million kicks, every one identical, and the
   registers each send leaves identical. Captures of six scenes identical (one pixel that flips between runs of the same
   mode apart). The GIF work is about 0.05 ms a frame either way; a fight's frame time unchanged (within its noise).
+
+## The sound modules native (2026-11-29)
+
+- What ran compiled: SNDDRVCD (Capcom's driver, 143 functions, named by its own symbol table), MODHSYN (stripped,
+  optimised), MODMIDI (optimised), MODMSIN and SDRDRV (-O0), on BozoEngine's native IRX host; libsd and the SPU2 mix were
+  already native (bozo::audio::Mixer). Every function of the five is now C++ (docs/NATIVE_SOUND.md), bound with
+  CompiledLibraries::bindNative on the same IOP memory; ONI_NATIVE_SOUND=0 keeps the compiled code for comparison.
+- Method per function: the module disassembled and lifted to pseudo-C (scratch tools idis.py / lift.py, names from the
+  symbol table and the import stubs), rewritten, bound, then both builds run with BOZO_IRX_CALLS and --wav on boot, r2
+  and cut5 (sndab.sh): the import calls line for line (normalised: each import's own arguments, stack addresses as
+  "stk") and the audio byte for byte. Every batch had to say "calls identical; audio identical".
+- Threads and sleeps: the host suspends a task at a blocking import and goes on at the return address, an admitted
+  entry. So a native function that can sleep keeps the compiled frame (iop::Frame: size, ra/fp/gp slots, homed
+  arguments, the locals it needs after the sleep at their compiled offsets), calls with ra = the compiled return address
+  (iop::wait) and binds that address to its continuation (iop::bindResume). The driver thread (WaitSema per 4 ms), the
+  receiving threads (the RPC loop), CpBdPlaySE / CpBdStopSE (DelayThread around key off and on), the dispatcher above
+  them, the ADS stream's thread, fade-outs and file retries all work this way; the story's save states (taken with the
+  compiled modules, threads asleep in compiled frames) resume natively.
+- The IOP clock: the compiled host added the instructions compiled code executed to the IOP's cycle; native code
+  executes none. BozoEngine #172 (daaf180, useWorkFreeClock) keeps the clock to its own events; the port opts in for
+  both builds (ONI_IOP_WORK_CLOCK=1 for the old clock). The same PR adds BOZO_IRX_CALLS.
+- Found on the way: the lifter hides load widths (a record's type and a set number read as bytes, not words: CpBdPlaySE
+  did nothing until fixed); a raw envelope's second word passed unmasked (lhu) to sceSdSetParam; IOP arithmetic in
+  uint32_t (a halfword << 16 as int overflowed a pitch); the call log's printf and import arities (garbage registers
+  beyond them).
+- Checked: boot, r2, cut5, the three scenes with voice streams (r3, r7late, room7), all 108 story states for 600 frames
+  each (12.0 million import calls) and five bot-played legs (3.7 million): identical calls, identical audio. 152 of the
+  417 bound addresses ran in those runs. Not reached anywhere:
+  SDRDRV's handler (the game never calls the remote driver), MODMIDI's song API (no song is selected), some ADS commands
+  (pause, volume, kill) and looping streams, and much of MODHSYN's rarer controller and voice-stealing paths.
