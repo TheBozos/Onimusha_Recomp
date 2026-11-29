@@ -1000,6 +1000,426 @@ namespace oni::drivers
         }
 
         // sceMidi_ATick(env): each port's player: its MIDI block played (flags bit 2) and its song (bit 0x100).
+        // --- The song API (exports 7-13): a song is a list of 3-byte events (0xa0 op value) choosing MIDI blocks to
+        // play and setting the song's volume, pan and tempo, with repeat marks (0xa1 offset) and an end. A player's
+        // song state is at +0x54: +0x118 the song's start, +0x11c the next event, +0x120 the fade step, +0x124 the
+        // fade count, +0x128 the fade's target, +0x129 volume, +0x12a, +0x12b, +0x12c flags (1 seek, 2 keep, 4 in a
+        // seek), +0x12d the seek's block count, +0x12e pan, +0x12f tempo, +0x130 relative tempo; +0x188 eight repeat
+        // marks (the event, the passes left). Onimusha never selects a song, so none of this runs in the game.
+        constexpr uint32_t kSongSelect = 0x4d90c, kSongVolume = 0x4da58, kSongPan = 0x4da7c, kSongTempo = 0x4daa0,
+                           kSongBlock = 0x4dac8, kSongRepeat = 0x4db90, kSongEvents = 0x4dda8, kSongStop = 0x4e134,
+                           kSongSearch = 0x4e5dc;
+        constexpr uint32_t kPlayer = 0x4d884, kSongReset = 0x4d8d4, kSongFade = 0x4d7c0, kAllChannels = 0x4d714,
+                           kPlaySwitch = 0x4ced4, kSelectMidi = 0x4d05c, kSetAbsoluteTempo = 0x4d578,
+                           kSetRelativeTempo = 0x4d678;
+        constexpr uint32_t kRepeatMessage = 0x4f000; // the repeat callback's message: +1 the set, +2 the pass, +4 where
+        constexpr uint32_t kRepeatStatusError = 0x4ec90, kRepeatOverflow = 0x4ecb0, kSongUnknownStatus = 0x4ecd4,
+                           kSongLoopError = 0x4ecf4, kSongUnknownControl = 0x4ed1c, kSongUnknownOperation = 0x4ed3c,
+                           kSearchUnknownStatus = 0x4ef60, kSearchLoopError = 0x4ef80;
+        // The port's player context (+0 the song, -1 none; +0xc flags: 0x100 song playing, 0x200 its block playing,
+        // 0x400 at its end) and song state; false if there is no such port.
+        bool songPlayer(Call &c, uint32_t env, uint32_t port, uint32_t &context, uint32_t &song)
+        {
+            iop::Locals out(c, 8);
+            if (!c.call(kPlayer, {env, port, out.base, out.base + 4}))
+                return false;
+            context = c.r32(out.base);
+            song = c.r32(out.base + 4);
+            return true;
+        }
+        // sceMidi_SongSetLocation(env, port, song): the song chosen (the playing one stopped), its state reset.
+        void songSelect(Call &c)
+        {
+            const uint32_t env = c.arg(0), port = c.arg(1), number = c.arg(2);
+            uint32_t context, song;
+            if (!songPlayer(c, env, port, context, song))
+                return c.ret(0xffffffffu);
+            const uint32_t songs = c.r32(song + 8);
+            if (songs == 0 || c.r32(songs + 0xc) < number)
+                return c.ret(0xffffffffu);
+            if (c.r32(songs + 0x10 + 4 * number) == 0xffffffffu)
+                return c.ret(0xffffffffu);
+            if (c.r32(context + 0xc) & 0x100)
+                c.call(kSongStop, {env, port, 0});
+            c.w32(song + 0x120, 0);
+            c.w32(song + 0x124, 0);
+            c.w8(song + 0x129, 0x80);
+            c.w32(song + 0x118, c.r32(song + 8) + c.r32(c.r32(song + 8) + 0x10 + 4 * number));
+            c.w8(song + 0x12a, 0x80);
+            c.w8(song + 0x12b, 0xff);
+            c.w8(song + 0x12c, 0);
+            c.w8(song + 0x12e, 0x40);
+            c.w8(song + 0x12f, 0x78);
+            c.w16(song + 0x130, 0x100);
+            c.w32(context, number);
+            c.call(kSongReset, {context, song + 0x118});
+            c.ret(0);
+        }
+        // The song's volume (0..0x80), pan (0..0x7f), tempo (10..0xff) kept.
+        void songVolume(Call &c)
+        {
+            const int32_t v = c.sarg(1);
+            c.w8(c.arg(0) + 0x129, v < 0 ? 0 : v < 0x81 ? v : 0x80);
+            c.ret(v < 0x81 ? 1 : 0);
+        }
+        void songPan(Call &c)
+        {
+            const int32_t v = c.sarg(1);
+            c.w8(c.arg(0) + 0x12e, v < 0 ? 0 : v < 0x80 ? v : 0x7f);
+            c.ret(v < 0x80 ? 1 : 0);
+        }
+        void songTempo(Call &c)
+        {
+            const int32_t v = c.sarg(1);
+            c.w8(c.arg(0) + 0x12f, v < 10 ? 10 : v < 0x100 ? v : 0xff);
+            c.ret(v < 0x100 ? 1 : 0);
+        }
+        // (env, port, player, block): the block selected and started at the song's tempo, volume and pan. 1 started.
+        void songBlock(Call &c)
+        {
+            const uint32_t env = c.arg(0), port = c.arg(1), player = c.arg(2), block = c.arg(3);
+            const uint32_t song = player + 0x54;
+            if (c.call(kSelectMidi, {env, port, block}))
+                return c.ret(0);
+            c.call(kSetRelativeTempo, {env, port, c.r16(song + 0x130)});
+            c.call(kSetAbsoluteTempo, {env, port, c.r8(song + 0x12f)});
+            if (c.call(kPlaySwitch, {env, port, 1}))
+                return c.ret(0);
+            c.call(kSongFade, {env, port, song});
+            c.call(kAllChannels, {env, port, (uint32_t(c.r8(song + 0x12e)) << 16) | 0xab0, 3});
+            c.w32(player + 0xc, c.r32(player + 0xc) | 0x200);
+            c.ret(1);
+        }
+        // (player, passes): a repeat mark (0xa1 hi lo: back by that offset from the song's start) taken `passes`
+        // times (0: forever), the player's callback (+0x4c, argument +0x50) told each pass and able to stop it.
+        // 1 go on, 0 an error.
+        void songRepeat(Call &c)
+        {
+            const uint32_t player = c.arg(0), passes = c.arg(1);
+            const uint32_t song = player + 0x54;
+            const uint32_t at = c.r32(song + 0x11c);
+            if (c.r8(at) != 0xa1)
+            {
+                c.call(kPrintf, {kRepeatStatusError, c.r8(at)});
+                return c.ret(0);
+            }
+            const uint32_t offset = (uint32_t(c.r8(at + 1)) << 8) + c.r8(at + 2);
+            c.w32(song + 0x11c, at + 3);
+            c.w8(kRepeatMessage + 1, passes);
+            c.w32(kRepeatMessage + 4, c.r32(song + 0x11c));
+            auto back = [&] {
+                c.w32(song + 0x11c, c.r32(song + 0x118) + offset);
+                c.ret(1);
+            };
+            auto told = [&] { return c.call(c.r32(player + 0x4c), {kRepeatMessage, c.r32(player + 0x50)}) != 0; };
+            if ((passes & 0xff) == 0)
+            {
+                c.w8(kRepeatMessage + 2, 0);
+                if (c.r32(player + 0x4c) && !told())
+                    return c.ret(1);
+                return back();
+            }
+            const uint32_t mark = c.r32(song + 0x11c);
+            for (uint32_t k = 0; k < 8; ++k)
+            {
+                const uint32_t entry = player + 0x188 + 8 * k;
+                if (c.r32(entry) != mark)
+                    continue;
+                const uint32_t left = c.r8(entry + 4) - 1;
+                c.w8(entry + 4, left);
+                if ((left & 0xff) != 0)
+                {
+                    if (c.r32(player + 0x4c) == 0)
+                        return back();
+                    c.w8(kRepeatMessage + 2, passes - left + 1);
+                    if (told())
+                        return back();
+                }
+                c.w32(entry, 0);
+                return c.ret(1);
+            }
+            for (uint32_t k = 0; k < 8; ++k)
+            {
+                const uint32_t entry = player + 0x188 + 8 * k;
+                if (c.r32(entry) != 0)
+                    continue;
+                c.w8(kRepeatMessage + 2, 1);
+                if (c.r32(player + 0x4c) && !told())
+                    return c.ret(1);
+                c.w32(entry, mark);
+                c.w8(entry + 4, passes);
+                return back();
+            }
+            c.call(kPrintf, {kRepeatOverflow});
+            c.ret(0);
+        }
+        // (env, port, player): the song's events played until one starts a block (or the song stops).
+        void songEvents(Call &c)
+        {
+            const uint32_t env = c.arg(0), port = c.arg(1), player = c.arg(2);
+            const uint32_t song = player + 0x54;
+            uint32_t v = c.r32(player + 0xc) & 0x100;
+            auto fail = [&](uint32_t format, uint32_t value) {
+                c.call(kPrintf, {format, value});
+                c.ret(c.call(kSongStop, {env, port, 0}));
+            };
+            while (c.r32(player + 0xc) & 0x100)
+            {
+                const uint32_t at = c.r32(song + 0x11c);
+                c.w32(song + 0x11c, at + 1);
+                if (c.r8(at) != 0xa0)
+                    return fail(kSongUnknownStatus, c.r8(at));
+                const uint32_t op = c.r8(at + 1), value = c.r8(at + 2);
+                c.w32(song + 0x11c, at + 3);
+                switch (op)
+                {
+                case 0:
+                    v = c.call(kSongBlock, {env, port, player, value});
+                    if (v)
+                        return c.ret(v);
+                    c.w8(song + 0x12c, c.r8(song + 0x12c) & 0xfb);
+                    break;
+                case 1: c.call(kSongVolume, {song, value}); break;
+                case 2: c.call(kSongVolume, {song, value + c.r8(song + 0x129)}); break;
+                case 3: c.call(kSongVolume, {song, c.r8(song + 0x129) - value}); break;
+                case 4: c.call(kSongPan, {song, value}); break;
+                case 5: c.call(kSongPan, {song, value + c.r8(song + 0x12e)}); break;
+                case 6: c.call(kSongPan, {song, c.r8(song + 0x12e) - value}); break;
+                case 7:
+                    if (c.r32(kTickUnit) == 0)
+                        throw std::runtime_error("MODMIDI: a song's fade time divided by a zero tick unit");
+                    c.w32(song + 0x120, (value * 3125u << 12) / c.r32(kTickUnit));
+                    break;
+                case 8:
+                    c.w32(song + 0x124, c.r8(song + 0x129) == value ? 0 : c.r32(song + 0x120));
+                    if (c.r32(song + 0x124))
+                        c.w8(song + 0x128, value);
+                    else
+                        c.call(kSongVolume, {song, value});
+                    break;
+                case 0x11:
+                    if (c.r8(song + 0x12c) & 4)
+                    {
+                        const uint32_t next = c.r32(song + 0x11c);
+                        if (c.r8(next) != 0xa1)
+                            return fail(kSongLoopError, c.r8(next));
+                        c.w32(song + 0x11c, next + 3);
+                    }
+                    else if (c.call(kSongRepeat, {player, value}) == 0)
+                        return c.ret(c.call(kSongStop, {env, port, 0}));
+                    break;
+                case 0x21: c.call(kSongTempo, {song, value}); break;
+                case 0x22: c.call(kSongTempo, {song, value + c.r8(song + 0x12f)}); break;
+                case 0x23: c.call(kSongTempo, {song, c.r8(song + 0x12f) - value}); break;
+                case 0x7f:
+                    if (value == 1)
+                        c.call(kPlaySwitch, {env, port, 0});
+                    else if (value == 0)
+                    {
+                        c.call(kPlaySwitch, {env, port, 0});
+                        c.call(kAllChannels, {env, port, 0x78b0, 3});
+                    }
+                    else if (value == 0x7f)
+                        c.w32(player + 0xc, (c.r32(player + 0xc) & ~0x301u) | 0x400);
+                    else
+                        return fail(kSongUnknownControl, value);
+                    break;
+                default: return fail(kSongUnknownOperation, op);
+                }
+                v = c.r32(player + 0xc) & 0x100;
+            }
+            c.ret(v);
+        }
+        // sceMidi_SongPlaySwitch(env, port, mode): 0 stop (back to the start), 1 pause, 2 go on. -1 no song.
+        void songStop(Call &c)
+        {
+            const uint32_t env = c.arg(0), port = c.arg(1);
+            const int32_t mode = c.sarg(2);
+            uint32_t context, song;
+            if (!songPlayer(c, env, port, context, song) || c.r32(context) == 0xffffffffu)
+                return c.ret(0xffffffffu);
+            if (mode == 1)
+            {
+                c.w32(context + 0xc, c.r32(context + 0xc) & ~0x101u);
+                c.w8(song + 0x12c, 0);
+                c.call(kPlaySwitch, {env, port, 0});
+                return c.ret(0);
+            }
+            if (mode == 0)
+            {
+                c.w32(context + 0xc, c.r32(context + 0xc) & ~0x701u);
+                c.w8(song + 0x12c, 0);
+                c.call(kPlaySwitch, {env, port, 0});
+                if (c.r32(song + 0x124))
+                {
+                    c.w32(song + 0x124, 0);
+                    c.w8(song + 0x129, c.r8(song + 0x128));
+                }
+                c.call(kSongReset, {context, song + 0x118});
+                return c.ret(0);
+            }
+            if (mode != 2)
+                return c.ret(0xffffffffu);
+            if (c.r32(context + 0xc) & 0x100)
+                return c.ret(0);
+            c.w8(song + 0x12c, c.r8(song + 0x12c) & 0xfc);
+            const uint32_t flags = c.r32(context + 0xc);
+            if (flags & 0x400)
+                c.w32(context + 0xc, flags & ~0x301u);
+            else
+            {
+                c.w32(context + 0xc, flags | 0x100);
+                if (flags & 0x200)
+                    c.call(kPlaySwitch, {env, port, 1});
+            }
+            c.ret(0);
+        }
+        // (env, port, player), each tick while the song plays: its fade stepped, a pending seek done, its events.
+        void songTick(Call &c)
+        {
+            const uint32_t env = c.arg(0), port = c.arg(1), player = c.arg(2);
+            if (!(c.r32(player + 0xc) & 0x100))
+                return c.ret(0);
+            const uint32_t song = player + 0x54;
+            if (c.r32(song + 0x124))
+            {
+                c.w32(song + 0x124, c.r32(song + 0x124) - 1);
+                if (c.r32(song + 0x124) == 0)
+                    c.w8(song + 0x129, c.r8(song + 0x128));
+                c.call(kSongFade, {env, port, song});
+            }
+            const uint32_t flags = c.r32(player + 0xc);
+            if ((flags & 0x202) == 0x202)
+                return c.ret(0);
+            if (c.r8(song + 0x12c) & 1)
+            {
+                if (!c.call(kSongSearch, {player, song, c.r8(song + 0x12d), c.r8(song + 0x12c) & 2u}))
+                    return c.ret(0);
+                c.w32(player + 0xc, c.r32(player + 0xc) | (flags & 0x700));
+            }
+            c.ret(c.call(kSongEvents, {env, port, player}));
+        }
+        // (context, song, blocks, keep): from the song's start, past `blocks` block events (repeat marks skipped);
+        // the next event is the one after (keep: the block's own). 1, or 0 at the song's end or an error (the song
+        // marked ended).
+        void songSearch(Call &c)
+        {
+            const uint32_t context = c.arg(0), song = c.arg(1), blocks = c.arg(2), keep = c.arg(3);
+            c.call(kSongReset, {context, song + 0x118});
+            uint32_t after = c.r32(song + 0x11c);
+            c.w8(song + 0x12c, 4);
+            auto ended = [&] {
+                c.w32(context + 0xc, (c.r32(context + 0xc) & ~0x301u) | 0x400);
+                c.w8(song + 0x12c, 0);
+                c.ret(0);
+            };
+            for (uint32_t seen = 0;;)
+            {
+                const uint32_t at = c.r32(song + 0x11c);
+                c.w32(song + 0x11c, at + 1);
+                if (c.r8(at) != 0xa0)
+                {
+                    c.call(kPrintf, {kSearchUnknownStatus, c.r8(at)});
+                    return ended();
+                }
+                const uint32_t op = c.r8(at + 1), value = c.r8(at + 2);
+                c.w32(song + 0x11c, at + 3);
+                if (op == 0x11)
+                {
+                    if (c.r8(at + 3) != 0xa1)
+                    {
+                        c.call(kPrintf, {kSearchLoopError, c.r8(at + 3)});
+                        return ended();
+                    }
+                    c.w32(song + 0x11c, at + 6);
+                }
+                else if (op == 0)
+                {
+                    if (blocks < ++seen)
+                    {
+                        c.w32(song + 0x11c, keep ? after : at);
+                        c.w8(song + 0x12c, 0);
+                        return c.ret(1);
+                    }
+                    after = at + 3;
+                }
+                else if (op == 0x7f && value == 0x7f)
+                    return ended();
+            }
+        }
+        // sceMidi_SongSetVolume / SetPan... (env, port, value): the song's level (+0x12a), volume, tempo, relative
+        // tempo kept and applied if its block plays. -1 no such port.
+        void songSetLevel(Call &c)
+        {
+            uint32_t context, song;
+            if (!songPlayer(c, c.arg(0), c.arg(1), context, song))
+                return c.ret(0xffffffffu);
+            c.w8(song + 0x12a, c.arg(2));
+            if (c.r32(context + 0xc) & 0x200)
+                c.call(kSongFade, {c.arg(0), c.arg(1), song});
+            c.ret(0);
+        }
+        void songSetVolume(Call &c)
+        {
+            uint32_t context, song;
+            if (!songPlayer(c, c.arg(0), c.arg(1), context, song))
+                return c.ret(0xffffffffu);
+            c.call(kSongVolume, {song, c.arg(2) & 0xff});
+            if (c.r32(context + 0xc) & 0x200)
+                c.call(kSongFade, {c.arg(0), c.arg(1), song});
+            c.ret(0);
+        }
+        void songSetTempo(Call &c)
+        {
+            uint32_t context, song;
+            if (!songPlayer(c, c.arg(0), c.arg(1), context, song))
+                return c.ret(0xffffffffu);
+            c.call(kSongTempo, {song, c.arg(2) & 0xff});
+            if (c.r32(context + 0xc) & 0x200)
+                c.call(kSetAbsoluteTempo, {c.arg(0), c.arg(1), c.r8(song + 0x12f)});
+            c.ret(0);
+        }
+        void songSetRelativeTempo(Call &c)
+        {
+            uint32_t context, song;
+            if (!songPlayer(c, c.arg(0), c.arg(1), context, song))
+                return c.ret(0xffffffffu);
+            c.w16(song + 0x130, c.arg(2));
+            if (c.r32(context + 0xc) & 0x200)
+                c.call(kSetRelativeTempo, {c.arg(0), c.arg(1), c.arg(2) & 0xffff});
+            c.ret(0);
+        }
+        // sceMidi_SongSearchPlay(env, port, blocks, flags): the song played from past `blocks` block events (flags 1
+        // while it plays: on its next tick; 2: from that block itself). -1 no song or none so far.
+        void songSearchPlay(Call &c)
+        {
+            const uint32_t env = c.arg(0), port = c.arg(1), blocks = c.arg(2), flags = c.arg(3);
+            uint32_t context, song;
+            if (!songPlayer(c, env, port, context, song) || c.r32(context) == 0xffffffffu)
+                return c.ret(0xffffffffu);
+            const uint32_t state = c.r32(context + 0xc) & 0x700;
+            if (c.r32(context + 0xc) & 0x100)
+            {
+                if (flags & 1)
+                {
+                    c.w8(song + 0x12c, (flags & 2) ? 1 : 3);
+                    c.w8(song + 0x12d, blocks);
+                    return c.ret(0);
+                }
+                c.call(kPlaySwitch, {env, port, 0});
+                if (c.r32(song + 0x124))
+                {
+                    c.w32(song + 0x124, 0);
+                    c.w8(song + 0x129, c.r8(song + 0x128));
+                }
+            }
+            if (!c.call(kSongSearch, {context, song, blocks, ((flags >> 1) ^ 1) & 1}))
+                return c.ret(0xffffffffu);
+            if (!(state & 0x100))
+                return c.ret(0);
+            c.ret(c.call(kSongStop, {env, port, 2}));
+        }
+
         constexpr uint32_t kPlaySong = 0x4e2e0;
         void tick(Call &c)
         {
@@ -1053,5 +1473,20 @@ namespace oni::drivers
         iop::bind(host, 0x4d6c4, getRelativeTempo);
         iop::bind(host, 0x4d714, allChannels);
         iop::bind(host, 0x4d7c0, songFadeFn);
+        iop::bind(host, kSongSelect, songSelect);
+        iop::bind(host, kSongVolume, songVolume);
+        iop::bind(host, kSongPan, songPan);
+        iop::bind(host, kSongTempo, songTempo);
+        iop::bind(host, kSongBlock, songBlock);
+        iop::bind(host, kSongRepeat, songRepeat);
+        iop::bind(host, kSongEvents, songEvents);
+        iop::bind(host, kSongStop, songStop);
+        iop::bind(host, kPlaySong, songTick);
+        iop::bind(host, 0x4e3cc, songSetLevel);
+        iop::bind(host, 0x4e450, songSetVolume);
+        iop::bind(host, 0x4e4d4, songSetTempo);
+        iop::bind(host, 0x4e560, songSetRelativeTempo);
+        iop::bind(host, kSongSearch, songSearch);
+        iop::bind(host, 0x4e750, songSearchPlay);
     }
 } // namespace oni::drivers
