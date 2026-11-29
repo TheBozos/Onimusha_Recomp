@@ -5,6 +5,7 @@
 #include "bozo/ops_vu0.h"
 #include "bozo/render/renderer.h"
 #include "bozo/state.h"
+#include "oni_native3d.h"
 
 #include <emmintrin.h>
 
@@ -114,9 +115,12 @@ namespace oni::vu1
     // A model's queued tag and its OCW (Md_draw_entry_clip): its chain then drawn natively (docs/NATIVE_3D.md).
     void noteModel(uint32_t tag, uint32_t ocw);
     // A chain the game sends to the GIF itself (sceDmaSend on channel 2): its packets drawn as VU1's are.
-    void runGifChain(uint8_t *ram, uint8_t *scratchpad, uint32_t tag);
+    // native: the send read natively (runtime/oni_gsnative.cpp): its register writes drawn instead of its packet
+    // (ONI_NATIVE_GIF=0: the packet; compare: both, compared kick by kick).
+    void runGifChain(uint8_t *ram, uint8_t *scratchpad, uint32_t tag, std::vector<oni::native3d::GsOp> *native = nullptr);
     // A normal-mode transfer to the GIF (sceDmaSendN on channel 2): qwc quadwords from address, drawn the same way.
-    void runGifData(uint8_t *ram, uint8_t *scratchpad, uint32_t address, uint32_t qwc);
+    void runGifData(uint8_t *ram, uint8_t *scratchpad, uint32_t address, uint32_t qwc,
+                    std::vector<oni::native3d::GsOp> *native = nullptr);
     // A GIF stream already gathered (a background movie's uploads into a texture), in its place among the frame's draws.
     void runGifStream(std::vector<uint8_t> stream, uint32_t tag);
     // VIF1's, VU1's and the GS's registers and memories in save states.

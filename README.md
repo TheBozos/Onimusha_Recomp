@@ -73,6 +73,7 @@ human playthrough's feedback.
 | Native 3D models: the 15 VU1 microprograms translated to C++, the models' VIF1 chains run natively, their GIF packets drawn (Samanosuke, Kaede, the soldiers) | ✅ |
 | The models drawn from the game's own data (vertex arrays, joints, camera, lights, draw state) with the programs' maths in C++: no VIF1, VU1 or GIF for them; identical to the programs on every story state, half the frame time ([docs/NATIVE_3D.md](docs/NATIVE_3D.md)) | ✅ |
 | The shadows' volumes drawn natively too (shadow.c's parts read as the game writes them, the `shadow` program's clipping in C++): every story state identical, clipped triangles included | ✅ |
+| The game's own GS packets read natively at their send (sprites, the screen blur, the cuts' rain and mist, the effects' sparks and dust, the pond, the hair's semi-transparent parts, image moves): no GIF tags parsed; identical on every story state ([docs/NATIVE_3D.md](docs/NATIVE_3D.md#the-games-own-gif-packets)) | ✅ |
 | Shadows (the shadow volumes counted in an off-screen buffer, then darkening the frame), depth against the pre-rendered rooms (the cut's Z buffer) | ✅ |
 | The game playable: the first room drawn and controllable, its fight, the next room's event | ✅ |
 | The rest of the game, room by room: every stage, boss, puzzle and event through to the ending (the bot's run below) | ✅ |
