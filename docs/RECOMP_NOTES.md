@@ -936,3 +936,14 @@ below 5). Stage 4 room 7, twelve grounds (G+0x93f9 = 0x287229, 0 to 11):
   the window's frame work 2.5 ms at the ogre boss (5.6 by the programs), 3.4 at the Queen Bee (5.8).
 - Left to the programs: `bc_cl`, `wld_bcl`, `spe` (no story state uses them), and a shadow chain holding a command the
   native reading does not expect (none in the sweep).
+
+## The rare model programs (2026-11-29)
+
+- Every saved state (440) swept for the programs it runs: besides std, 100, 1mat, wld and shadow, only `texmap` (an
+  environment map, stage 4: k400c), now checked native (1.15 million vertices batch by batch, every model kick by kick).
+  `bc_cl`, `wld_bcl` and `spe` run in none: Vu_type 6/7, 16/17 and 10/11 (Vu_move_type), set at run time by
+  `VutypeChenge` (md_eff.c's Meisai effect) and an enemy's (`Em07_VutypeChenge`).
+- `bc_cl` checked by forcing it (the bot's `poke` of an object's Vu_type in the model: 0x5b0b89 is Samanosuke's first in
+  r7play): std plus a back-face test, the screen winding of (P-2, P-1, P) (VU1 1020 / 1021 keep the last two positions,
+  from part to part) against the vertex's status byte; native and exact. `wld_bcl` (forced: 58 first vertices of a
+  batch differ: it reads its history and parity at other pipeline offsets) and `spe` stay with their programs.
