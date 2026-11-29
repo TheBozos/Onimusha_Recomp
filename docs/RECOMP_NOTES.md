@@ -947,3 +947,13 @@ below 5). Stage 4 room 7, twelve grounds (G+0x93f9 = 0x287229, 0 to 11):
   r7play): std plus a back-face test, the screen winding of (P-2, P-1, P) (VU1 1020 / 1021 keep the last two positions,
   from part to part) against the vertex's status byte; native and exact. `wld_bcl` (forced: 58 first vertices of a
   batch differ: it reads its history and parity at other pipeline offsets) and `spe` stay with their programs.
+
+## POLYCALC native (2026-11-29)
+
+- poly_calc.c: pCalcLoadGmMatrix loads vf1-4 Gm.Ws, vf5-8 Gm.Lv, vf9-12 Gm.Lc, vf17-20 Gm.Wc and uploads the program
+  (VIF0); pCalcLoadLightMatrix vf5-12 and vf30 (a colour scale); pCalcLoadLocalWorlcMatrix vf13-16; pCalcPolygon packs
+  the position (vf21), the normal (vf22, floats), the UV (vf25, two 16-bit integers), the parity (vi10) and "no kick"
+  (vi11) and starts it; pCalcGetResult reads vi1, vf22, vf23, vf25 and Q. The program (57 pairs) is written natively in
+  runtime/oni_polycalc.cpp with bozo/ops_vu0.h's arithmetic in its order: bit-exact against the translated program
+  (every register, ACC, Q, I, status, MAC and clip flags) on 3.9 million calls in three fight scenes and every call of
+  the 188 story states' 120 frames. About 3 % off a fight's headless time.

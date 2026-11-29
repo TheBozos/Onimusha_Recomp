@@ -77,3 +77,13 @@ A part keeps its program's path when its chain holds anything else (the setup's 
 
 A vertex in no drawn triangle (ADC on it and the next two: far outside the guard band, where 1/w magnifies rounding) is
 compared by its ADC alone.
+
+## VU0: POLYCALC
+
+The game's one VU0 microprogram (poly_calc.c: pCalcPolygon's VCALLMS 0, for the polygon effects: the sword trails,
+the polyline strips, Md_draw_square_3D) is written natively in `runtime/oni_polycalc.cpp`: a vertex lit (the light's
+directions clamped at 0, its colours clamped at 1, a colour scale), projected (Gm.Ws, 1 / w, 12.4), clipped (Gm.Wc,
+the last three vertices) and tested for facing (its screen winding against the strip's parity), with the VU0's own
+arithmetic in the program's order: no pairs, pipelines or microcode. `ONI_POLYCALC_COMPARE=1` runs the translated
+program beside it on every call and compares the whole VU0 state (registers, ACC, Q, I, status, MAC, clip):
+identical on every call of every story state. `ONI_POLYCALC=0` keeps the translated program.
