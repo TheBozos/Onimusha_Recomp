@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <span>
 #include <stdexcept>
 #include <string>
 
@@ -1686,6 +1687,307 @@ namespace oni::drivers
             playSERecords(c, fp);
         }
 
+        // --- Start-up and the threads.
+        // _CpSoundInitEntry(argc, argv): the module's start: its library registered (1 if it already is), the banner,
+        // the driver's two arguments (argv[1], argv[2], hexadecimal: the EE's status and parameter addresses), SIF RPC,
+        // the three threads (priority 0x1b, 8 KB stacks). 0, or 1 if anything fails.
+        void CpSoundInitEntry(Call &c)
+        {
+            const uint32_t argc = c.arg(0), argv = c.arg(1);
+            c.call(FlushDcache, {});
+            if (c.call(RegisterLibraryEntries, {0x655d0})) // CpSound_entry
+                return c.ret(1);
+            c.call(printf_, {0x65b04});
+            c.call(printf_, {0x65b10, 0x65b2c, 1, 7, 5});
+            c.call(printf_, {0x65b6c, 0x65b80});
+            if (argc != 3)
+                return c.ret(1);
+            {
+                iop::Locals end(c, 0x10);
+                c.w32(gArg_CpDriverThread, c.call(strtol_, {c.r32(argv + 4), end.base, 0x10}));
+                c.w32(gArg_CpDriverThread + 4, c.call(strtol_, {c.r32(argv + 8), end.base, 0x10}));
+            }
+            c.call(sceSifInitRpc, {0});
+            if (c.call(fn::CpCreateSndDriveThread, {0x1b, 0x2000, gArg_CpDriverThread}) ||
+                c.call(fn::CpCreateIOPComRecieveThread, {0x1b, 0x2000}) ||
+                c.call(fn::CpCreateIOPComRecieve_2Thread, {0x1b, 0x2000}))
+                return c.ret(1);
+            c.ret(0);
+        }
+        // CpIOPInit_RpcClient: the EE sound driver's service (0x77777779) bound; the module tries again (forever)
+        // until the EE has it.
+        void CpIOPInit_RpcClient(Call &c)
+        {
+            if (static_cast<int32_t>(c.call(sceSifBindRpc, {gIOP_CliendData, 0x77777779, 0})) < 0)
+                throw std::runtime_error("SNDDRVCD: the EE sound driver's service does not bind (the module hangs)");
+            if (c.r32(gIOP_CliendData + 0x24) == 0)
+                throw std::runtime_error("SNDDRVCD: the EE sound driver's service is not there yet");
+            c.ret(c.r32(gIOP_CliendData + 0x24));
+        }
+        // A thread made (attributes 0x2000000) and started: 0, or -1 if it is not made.
+        uint32_t startThread(Call &c, uint32_t param, uint32_t entry, uint32_t priority, uint32_t stack, uint32_t option,
+                             uint32_t id)
+        {
+            c.w32(param, 0x2000000);
+            c.w32(param + 8, entry);
+            c.w32(param + 0x10, priority);
+            c.w32(param + 0xc, stack);
+            c.w32(param + 4, option);
+            c.w32(id, c.call(CreateThread, {param}));
+            if (c.s32(id) <= 0)
+                return 0xffffffffu;
+            c.call(StartThread, {c.r32(id), 0});
+            return 0;
+        }
+        // CpCreateSndDriveThread(priority, stack, argument): the driver thread and the semaphore the timer wakes it with.
+        void CpCreateSndDriveThread(Call &c)
+        {
+            c.w32(gDriveTHSemaParam + 8, 0);
+            c.w32(gDriveTHSemaParam + 0xc, 1);
+            c.w32(gDriveTHSemaParam, 0);
+            c.w32(gDriveTHSemaID, c.call(CreateSema, {gDriveTHSemaParam}));
+            c.ret(startThread(c, gDriveTHParam, fn::_CpDriverThread, c.arg(0), c.arg(1), c.arg(2), gDriveTHID));
+        }
+        void CpCreateIOPComRecieveThread(Call &c)
+        {
+            c.ret(startThread(c, gIOPComRecieveTHParam, fn::_CpIOPComRecieveThread, c.arg(0), c.arg(1), 0,
+                              gIOPComRecieveTHID));
+        }
+        void CpCreateIOPComRecieve_2Thread(Call &c)
+        {
+            c.ret(startThread(c, gIOPComRecieve_2THParam, fn::_CpIOPComRecieve_2Thread, c.arg(0), c.arg(1), 0,
+                              gIOPComRecieve_2THID));
+        }
+
+        // The receiving threads: the EE's commands (services 0x77777777 and 0x77777778) served by _CpDivideIOPCom and
+        // _CpDivideIOPCom_2 (512-byte buffers) from the thread's queue; the thread then sleeps in the RPC loop.
+        constexpr iop::Frame kReceive{0x28, 0};
+        void receive(Call &c, uint32_t queue, uint32_t server, uint32_t service, uint32_t handler, uint32_t buffer,
+                     uint32_t thread, uint32_t woke)
+        {
+            kReceive.enter(c, 0, 0);
+            c.call(sceSifSetRpcQueue, {queue, c.r32(thread)});
+            c.call(sceSifRegisterRpc, {server, service, handler, buffer, 0, 0, queue});
+            uint32_t v;
+            if (iop::wait(c, sceSifRpcLoop, {queue}, woke, v))
+                kReceive.leave(c, v);
+        }
+        void CpIOPComRecieveThread(Call &c)
+        {
+            receive(c, IopQd_10, IopSd_11, 0x77777777, fn::_CpDivideIOPCom, gIOPRpcArg, gIOPComRecieveTHID, 0x59874);
+        }
+        void CpIOPComRecieve_2Thread(Call &c)
+        {
+            receive(c, IopQd_2_16, IopSd_2_17, 0x77777778, fn::_CpDivideIOPCom_2, gIOPRpcArg_2, gIOPComRecieve_2THID,
+                    0x599bc);
+        }
+        void receiveDone(Call &c) { kReceive.leave(c, c.e.cpu.gpr[2]); }
+
+        // _CpDriverThread: everything set up, the timer started, then each 4 ms tick (the timer signals its
+        // semaphore): the sequencer and the synthesizer ticked, the core-1 slots' key states read into gSESlot and
+        // gSEKeyOnSwBuf, the four MIDI players' playing flags into their sets (0x40) and gSndDrvParam+0xc, which is
+        // sent to the EE's status (+0x30) when it changes.
+        constexpr iop::Frame kDriver{0x40, 0};
+        constexpr uint32_t kDriverWoke = 0x5929c; // after WaitSema
+        void driverTick(Call &c, uint32_t fp)
+        {
+            c.call(sceMidi_ATick, {gMidiCtx});
+            c.call(sceHSyn_ATick, {gSynthCtx});
+            c.w32(gSEKeyOnSwBuf, 0);
+            const uint32_t ended = c.call(sceSdGetSwitch, {0x1701});
+            c.w32(fp + 0x1c, ended);
+            for (int32_t k = 0; k < 0x18; ++k)
+            {
+                c.w32(fp + 0x18, k);
+                const uint32_t slot = gSESlot + 24 * (k + 0x18);
+                c.w8(slot + 1, ((ended >> k) ^ 1) & 1);
+                if (c.s8(slot + 1) == 0)
+                    c.w8(slot, 0);
+                c.w32(gSEKeyOnSwBuf, c.r32(gSEKeyOnSwBuf) | ((c.r8(slot + 1) & 1u) << k));
+            }
+            c.w32(fp + 0x18, 0x18);
+            for (uint32_t p = 0; p < 4; ++p)
+                c.w32(fp + 0x20 + 4 * p, playerPlaying(c, p) ? 2 : 0);
+            c.w32(fp + 0x30, c.r32(gSndDrvParam + 0xc));
+            c.w32(gSndDrvParam + 0xc, 0);
+            for (uint32_t p = 0; p < 4; ++p)
+            {
+                c.w32(fp + 0x18, p);
+                const uint32_t set = c.r32(gBGMReqTablePtr + 4 * p);
+                if (c.r32(fp + 0x20 + 4 * p))
+                {
+                    c.w32(set + 0xac, c.r32(set + 0xac) | 0x40);
+                    c.w32(gSndDrvParam + 0xc, c.r32(gSndDrvParam + 0xc) | (1u << p));
+                }
+                else
+                {
+                    c.w32(set + 0xac, c.r32(set + 0xac) & ~0x40u);
+                    c.w32(gSndDrvParam + 0xc, c.r32(gSndDrvParam + 0xc) & ~(1u << p));
+                }
+            }
+            c.w32(fp + 0x18, 4);
+            if (c.r32(gSndDrvParam + 0xc) != c.r32(fp + 0x30))
+            {
+                c.w32(transBsmSt, c.r32(gSndDrvParam + 0xc));
+                c.call(fn::CpTransDma_IOPToEE, {transBsmSt, c.r32(gAdrEEStat) + 0x30, 4, 0, 0});
+            }
+            if (c.r32(gWaitFlag) == 0)
+            {
+                c.w32(fp + 0x34, 4);
+                c.w32(gWaitFlag, 1);
+            }
+        }
+        void driverLoop(Call &c, uint32_t fp)
+        {
+            for (;;)
+            {
+                uint32_t v;
+                if (!iop::wait(c, WaitSema, {c.r32(gDriveTHSemaID)}, kDriverWoke, v))
+                    return;
+                driverTick(c, fp);
+            }
+        }
+        void CpDriverThread(Call &c)
+        {
+            const uint32_t fp = kDriver.enter(c, 0, 0);
+            c.call(fn::CpIOPInit_RpcClient, {});
+            c.call(fn::CpInitCapcomSoundDriver, {});
+            c.call(fn::CpInitModuleContext, {});
+            c.call(fn::CpInitHardSynth, {});
+            c.call(fn::CpInitMidiSeqencer, {});
+            c.call(fn::CpInitModmsin, {});
+            c.w32(gCounter_4ms, 0);
+            c.w32(gCounter_8ms, 0);
+            c.w32(gCounter_16ms, 0);
+            c.call(fn::CpSetTimer, {});
+            c.call(fn::CpStartTimer, {});
+            c.w32(gWaitFlag, 0);
+            driverLoop(c, fp);
+        }
+        void CpDriverThreadWoke(Call &c)
+        {
+            const uint32_t fp = iop::Frame::at(c);
+            driverTick(c, fp);
+            driverLoop(c, fp);
+        }
+
+        // --- The EE's commands: _CpDivideIOPCom(command, data, size) and _CpDivideIOPCom_2 for the two wave sends
+        // (their own thread, so a long send does not hold up the rest), the RPC servers' handlers. The command's
+        // high 16 bits pick the export, its low byte is an argument for a few; the result goes back in the
+        // retVal word (or the pointer itself for the status getters), whose address is the reply. CpBdPlaySE and
+        // CpBdStopSE can sleep (DelayThread): the handler then waits in its compiled frame and goes on at the
+        // compiled return address, bound to divideResume where the recompiler admitted it.
+        enum class Args : uint8_t { none, data, dataAndLow, low, zeros, zeroAndData };
+        enum class Result : uint8_t { word, pointer, byte, half };
+        struct Command
+        {
+            uint32_t key, target;
+            Args args;
+            Result result;
+            uint32_t call; // the compiled JAL (its return address + 8 is where the handler goes on)
+            uint32_t retVal;
+        };
+        constexpr uint32_t kRet = retVal_22, kRet2 = retVal_25;
+        constexpr Command kCommands[] = {
+            {0x10000, fn::CpSaveSPU2Register, Args::none, Result::word, 0x59e64, kRet},
+            {0x20000, fn::CpRestoreSPU2Register, Args::none, Result::word, 0x59e7c, kRet},
+            {0x30000, fn::CpSifDmaTransIOPToEE, Args::data, Result::word, 0x59e98, kRet},
+            {0x40000, fn::CpGetgIOPStatAddress, Args::data, Result::word, 0x59eb4, kRet},
+            {0x50000, fn::CpGetHSynVoiceStat, Args::none, Result::pointer, 0x59ecc, kRet},
+            {0x60000, fn::CpGetSECoreKeyOnStatus, Args::none, Result::pointer, 0x59edc, kRet},
+            {0x70000, fn::CpSelectReserveVoice, Args::data, Result::word, 0x59ef0, kRet},
+            {0x80000, fn::CpInitSnddrv, Args::none, Result::word, 0x59f08, kRet},
+            {0x90000, fn::CpRegisterJLS, Args::dataAndLow, Result::word, 0x59f30, kRet},
+            {0xa0000, fn::CpClearJLS, Args::low, Result::word, 0x59f54, kRet},
+            {0xb0000, fn::CpConnectHdWithBD, Args::data, Result::word, 0x59f70, kRet},
+            {0xc0000, fn::CpConnectSqWithSlot, Args::data, Result::word, 0x59f8c, kRet},
+            {0xd0000, fn::CpSqLoadToIOP, Args::data, Result::word, 0x59fa8, kRet},
+            {0xe0000, fn::CpHdLoadToIOP, Args::data, Result::word, 0x59fc4, kRet},
+            {0xf0000, fn::CpSDTLoadToIOP, Args::data, Result::word, 0x59fe0, kRet},
+            {0x120000, fn::CpGetStatusFlag, Args::low, Result::word, 0x5a004, kRet},
+            {0x130000, fn::CpGetStatusParam, Args::none, Result::pointer, 0x5a01c, kRet},
+            {0x140000, fn::CpSetEffect, Args::data, Result::word, 0x5a030, kRet},
+            {0x150000, fn::CpSetOutputMode, Args::data, Result::word, 0x5a04c, kRet},
+            {0x160000, fn::CpSqSelectMidiPlayBlock, Args::data, Result::word, 0x5a068, kRet},
+            {0x170000, fn::CpSqSeek, Args::data, Result::word, 0x5a084, kRet},
+            {0x180000, fn::CpSqStart, Args::data, Result::word, 0x5a0a0, kRet},
+            {0x190000, fn::CpSqStop, Args::data, Result::word, 0x5a0bc, kRet},
+            {0x1a0000, fn::CpSqSetMasterVolume, Args::data, Result::word, 0x5a0d8, kRet},
+            {0x1b0000, fn::CpSqSetChannelVol, Args::data, Result::word, 0x5a0f4, kRet},
+            {0x1c0000, fn::CpSqSetChannelRelativeVol, Args::data, Result::word, 0x5a110, kRet},
+            {0x1d0000, fn::CpSqSetTempo, Args::data, Result::word, 0x5a12c, kRet},
+            {0x1e0000, fn::CpSqGetTempo, Args::data, Result::byte, 0x5a148, kRet},
+            {0x1f0000, fn::CpSqSetRelativeTempo, Args::data, Result::word, 0x5a168, kRet},
+            {0x200000, fn::CpSqGetRelativeTempo, Args::data, Result::half, 0x5a184, kRet},
+            {0x210000, fn::CpSqCulcTempo, Args::data, Result::word, 0x5a1a4, kRet},
+            {0x220000, fn::CpSDTSetMasterVolume, Args::data, Result::word, 0x5a1c0, kRet},
+            {0x230000, fn::CpBdSetDinamicAllocVoice, Args::data, Result::word, 0x5a1dc, kRet},
+            {0x240000, fn::CpBdPlaySE, Args::data, Result::word, 0x5a1f8, kRet},
+            {0x250000, fn::CpBdStopSE, Args::data, Result::word, 0x5a214, kRet},
+            {0x260000, fn::adsInit, Args::data, Result::word, 0x5a230, kRet},
+            {0x270000, fn::adsOpen, Args::data, Result::word, 0x5a24c, kRet},
+            {0x280000, fn::adsPlay, Args::none, Result::word, 0x5a264, kRet},
+            {0x290000, fn::adsStop, Args::zeros, Result::word, 0x5a280, kRet},
+            {0x2a0000, fn::adsPause, Args::zeros, Result::word, 0x5a2b4, kRet},
+            {0x2b0000, fn::adsClose, Args::none, Result::word, 0x5a298, kRet},
+            {0x2c0000, fn::adsCheckPlayEnd, Args::none, Result::word, 0x5a2cc, kRet},
+            {0x2d0000, fn::adsVolumeSet, Args::zeroAndData, Result::word, 0x5a2ec, kRet},
+            {0x2e0000, fn::adsKillThread, Args::none, Result::word, 0x5a304, kRet},
+        };
+        constexpr Command kCommands2[] = {
+            {0x100000, fn::CpSendWaveToSPU2, Args::data, Result::word, 0x5a42c, kRet2},
+            {0x110000, fn::CpSendDataIOPToSPU2, Args::data, Result::word, 0x5a448, kRet2},
+        };
+        constexpr iop::Frame kDivide{0x28, 0}; // +0x10 the reply, +0x14 data, +0x18 the command's high bits
+        void divideDone(Call &c, uint32_t fp, const Command &command, uint32_t v)
+        {
+            switch (command.result)
+            {
+            case Result::pointer: c.w32(fp + 0x10, v); break;
+            case Result::word: c.w32(command.retVal, v); c.w32(fp + 0x10, command.retVal); break;
+            case Result::byte: c.w32(command.retVal, v & 0xff); c.w32(fp + 0x10, command.retVal); break;
+            case Result::half: c.w32(command.retVal, v & 0xffff); c.w32(fp + 0x10, command.retVal); break;
+            }
+            kDivide.leave(c, c.r32(fp + 0x10));
+        }
+        template <size_t N> void divide(Call &c, const Command (&commands)[N])
+        {
+            const uint32_t fp = kDivide.enter(c, 0, 3);
+            const uint32_t number = c.r32(fp + 0x28), data = c.r32(fp + 0x2c);
+            c.w32(fp + 0x10, 0);
+            c.w32(fp + 0x14, data);
+            c.w32(fp + 0x18, number & 0xffff0000u);
+            for (const Command &command : commands)
+            {
+                if (command.key != (number & 0xffff0000u))
+                    continue;
+                std::initializer_list<uint32_t> none{}, one{data}, two{data, number & 0xff}, low{number & 0xff},
+                    zeros{0, 0}, zeroData{0, data};
+                const auto &args = command.args == Args::none         ? none
+                                   : command.args == Args::data       ? one
+                                   : command.args == Args::dataAndLow ? two
+                                   : command.args == Args::low        ? low
+                                   : command.args == Args::zeros      ? zeros
+                                                                      : zeroData;
+                uint32_t v;
+                if (iop::wait(c, command.target, args, command.call + 8, v))
+                    divideDone(c, fp, command, v);
+                return;
+            }
+            kDivide.leave(c, 0); // 0, or a command it does not know
+        }
+        void CpDivideIOPCom(Call &c) { divide(c, kCommands); }
+        void CpDivideIOPCom_2(Call &c) { divide(c, kCommands2); }
+        // Back from a sleeping export (pc: the compiled return address names the command).
+        void divideResume(Call &c)
+        {
+            for (const std::span<const Command> list : {std::span<const Command>(kCommands), std::span<const Command>(kCommands2)})
+                for (const Command &command : list)
+                    if (command.call + 8 == c.e.cpu.pc)
+                        return divideDone(c, iop::Frame::at(c), command, c.e.cpu.gpr[2]);
+            throw std::runtime_error("SNDDRVCD: a command handler resumed somewhere unknown");
+        }
+
         // CpCall_EESndDriver(command, data): a 0x1xxxx command sent to the EE's sound driver (its 32 bytes of data,
         // 4 bytes back in gIOP_RetBuf, waited for); gIOP_RetBuf. The module waits for a call still in progress.
         void CpCall_EESndDriver(Call &c)
@@ -1716,6 +2018,22 @@ namespace oni::drivers
         iop::bind(host, 0x58eb0, CpStopTimer);
         iop::bind(host, 0x58ef8, CpClrTimer);
         iop::bind(host, 0x58f60, CpWaitBase4ms);
+        iop::bind(host, 0x58fd0, CpSoundInitEntry);
+        iop::bind(host, 0x59144, CpIOPInit_RpcClient);
+        iop::bind(host, 0x59210, CpDriverThread);
+        iop::bind(host, 0x5929c, CpDriverThreadWoke);
+        iop::bind(host, 0x59700, CpCreateSndDriveThread);
+        iop::bind(host, 0x59804, CpIOPComRecieveThread);
+        iop::bind(host, 0x59874, receiveDone);
+        iop::bind(host, 0x59888, CpCreateIOPComRecieveThread);
+        iop::bind(host, 0x5994c, CpIOPComRecieve_2Thread);
+        iop::bind(host, 0x599bc, receiveDone);
+        iop::bind(host, 0x599d0, CpCreateIOPComRecieve_2Thread);
+        iop::bind(host, 0x59a94, CpDivideIOPCom);
+        iop::bind(host, 0x5a3c8, CpDivideIOPCom_2);
+        for (const std::span<const Command> list : {std::span<const Command>(kCommands), std::span<const Command>(kCommands2)})
+            for (const Command &command : list)
+                iop::bindResume(host, command.call + 8, divideResume);
         iop::bind(host, 0x5a510, CpInitGvar);
         iop::bind(host, 0x5a550, CpIOPWait);
         iop::bind(host, 0x5a598, CpShowIOPRemainMemory);

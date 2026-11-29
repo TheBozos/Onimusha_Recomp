@@ -94,4 +94,18 @@ namespace oni::iop
             fn(call);
         });
     }
+    bool bindResume(bozo::native::irx::CompiledLibraries &host, uint32_t address, void (*fn)(Call &))
+    {
+        if (!enabled())
+            return false;
+        try
+        {
+            bind(host, address, fn);
+            return true;
+        }
+        catch (const std::runtime_error &)
+        {
+            return false; // not an admitted entry
+        }
+    }
 } // namespace oni::iop

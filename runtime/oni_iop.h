@@ -73,7 +73,8 @@ namespace oni::iop
     // loop): the thread sleeps with that frame on its stack and goes on at the compiled resume address (the return
     // address after the blocking JAL, bound natively as well), so a save state taken while it sleeps resumes in either
     // build. The frame is the modules' (gcc -O0 with a frame pointer): sp lowered by bytes, ra at bytes - 4, the
-    // caller's fp at bytes - 8, fp = sp, the arguments homed at bytes (the caller's area), the caller's gp at gpAt.
+    // caller's fp at bytes - 8, fp = sp, the arguments homed at bytes (the caller's area), the caller's gp at gpAt
+    // (0: a function that keeps gp, as the threads do).
     struct Frame
     {
         uint32_t bytes, gpAt;
@@ -88,8 +89,11 @@ namespace oni::iop
             r[30] = r[29];
             for (int k = 0; k < homed; ++k)
                 c.w32(r[30] + bytes + 4 * k, r[4 + k]);
-            c.w32(r[30] + gpAt, r[28]);
-            r[28] = gp;
+            if (gpAt)
+            {
+                c.w32(r[30] + gpAt, r[28]);
+                r[28] = gp;
+            }
             return r[30];
         }
         // After a resume: the frame.
@@ -99,7 +103,8 @@ namespace oni::iop
         {
             auto &r = c.e.cpu.gpr;
             const uint32_t fp = r[30];
-            r[28] = c.r32(fp + gpAt);
+            if (gpAt)
+                r[28] = c.r32(fp + gpAt);
             r[29] = fp + bytes;
             r[31] = c.r32(fp + bytes - 4);
             r[30] = c.r32(fp + bytes - 8);
@@ -114,5 +119,8 @@ namespace oni::iop
 
     // fn bound at address in place of the compiled function (before the modules run), unless ONI_NATIVE_SOUND=0.
     void bind(bozo::native::irx::CompiledLibraries &host, uint32_t address, void (*fn)(Call &));
+    // A resume point (the return address after a call that can sleep) bound the same way when the recompiler admitted
+    // it as an entry (it does for calls that can block); false when it did not (the compiled code runs there then).
+    bool bindResume(bozo::native::irx::CompiledLibraries &host, uint32_t address, void (*fn)(Call &));
     bool enabled();
 } // namespace oni::iop
