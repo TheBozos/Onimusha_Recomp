@@ -9,9 +9,12 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
+#include <cstdio>
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 namespace oni::drivers
 {
@@ -453,7 +456,7 @@ namespace oni::drivers
             if (slot & 0x8000)
             {
                 c.call(sceSdSetParam, {(voiceOf(slot) | 0x300) & 0xffff, (raw >> 16) & 0xffff});
-                return c.ret(c.call(sceSdSetParam, {(voiceOf(slot) | 0x400) & 0xffff, raw}));
+                return c.ret(c.call(sceSdSetParam, {(voiceOf(slot) | 0x400) & 0xffff, raw & 0xffff}));
             }
             const uint32_t adsr1 = ((c.r8(p) << 8) | ((c.r8(p + 1) & 0x7f) << 8) | ((c.r8(p + 2) & 0xf) << 4) | (c.r8(p + 3) & 0xf)) & 0xffff;
             c.call(sceSdSetParam, {(voiceOf(slot) | 0x300) & 0xffff, adsr1});
@@ -1871,6 +1874,830 @@ namespace oni::drivers
             driverLoop(c, fp);
         }
 
+        // --- ADS: one stream (mono or stereo ADPCM, from a disc file or EE memory) played through two core voices
+        // from double buffers in SPU2 memory, refilled by its own thread (_adsPlayTask) each time the SPU2 interrupt or
+        // a transfer's end signals gAdsSem. gAdsEnv (0x6c bytes, the EE's request): +0 source (0 file, 1 EE; 0x8000
+        // the thread raised while reading), +4 EE address, +8 file name, +0x48 loop, +0x4c/+0x50 the channels' SPU2
+        // buffers, +0x54/+0x58 a channel's buffer size and half, +0x5c core, +0x60/+0x64 the voices, +0x68 volume.
+        // gAdsInfo: the file's header (+8 kind, +0xc rate, +0x10 channels, +0x14 interleave, +0x18 loop start,
+        // +0x24 data size), then +0x28 size, +0x2c interleave, +0x30 data offset, +0x34 read so far.
+        constexpr uint32_t kAdsDone = 0x66034;      // the stream has ended (adsCheckPlayEnd)
+        constexpr uint32_t gBufIop2 = 0x66108;      // gBufIop's second word: the right channel's buffer
+        constexpr uint32_t gAdsPausePos2 = 0x66144; // gAdsPausePos's second word
+        uint32_t adsSlot(Call &c, uint32_t voiceAt) { return (c.r32(gAdsEnv + 0x5c) * 24 + c.r16(gAdsEnv + voiceAt)) & 0xffff; }
+        uint32_t adsVoices(Call &c) { return (1u << (c.r32(gAdsEnv + 0x60) & 31)) | (1u << (c.r32(gAdsEnv + 0x64) & 31)); }
+        uint32_t adsCore(Call &c, uint32_t bits) { return (c.r16(gAdsEnv + 0x5c) | bits) & 0xffff; }
+        uint32_t div48000(int32_t x)
+        {
+            const int32_t high = static_cast<int32_t>((int64_t{x} * 0x57619f1) >> 32);
+            return static_cast<uint32_t>((high >> 10) - (x >> 31));
+        }
+
+        // The SPU2's interrupts: a transfer's end (_adsSpu2TransInt(channel, data)) and the voice address reached
+        // (_adsSpu2Int(cores, data): at the end of a last, unlooped block, the stream stopped).
+        void _adsSpu2TransInt(Call &c)
+        {
+            const uint32_t channel = c.arg(0), data = c.arg(1);
+            const uint32_t sem = c.r32(data);
+            c.call(sceSdSetCoreAttr, {(c.r16(data + 0x60) | 4) & 0xffff, 0});
+            c.call(DisableIntr, {9, gOldstat});
+            if (channel == 1)
+                c.call(iSignalSema, {sem});
+            c.call(EnableIntr, {9});
+            c.ret(1);
+        }
+        void _adsSpu2Int(Call &c)
+        {
+            const uint32_t cores = c.arg(0), data = c.arg(1);
+            const uint32_t sem = c.r32(data);
+            c.call(sceSdSetCoreAttr, {(c.r16(data + 0x74) | 4) & 0xffff, 0});
+            c.call(DisableIntr, {9, gOldstat});
+            if ((cores & 3) == 2)
+            {
+                if (c.r32(c.r32(data + 8)) == 1 && c.r32(c.r32(data + 0xc)) == 0)
+                {
+                    c.w32(c.r32(data + 4), 1);
+                    c.w32(c.r32(data + 0x10), 0x7000);
+                }
+                c.call(iSignalSema, {sem});
+            }
+            c.call(EnableIntr, {9});
+            c.ret(1);
+        }
+
+        // adsSetVolumeDirect(volume: left << 16 | right, 8 bits each, cubed): the voices' levels; 0 fades them out
+        // (100 us steps until the second is silent: the function sleeps there in its compiled frame).
+        constexpr iop::Frame kAdsVolume{0x28, 0x10};
+        constexpr uint32_t kAdsVolumeFirst = 0x63300, kAdsVolumeSecond = 0x63350, kAdsVolumeWait = 0x633b4;
+        void adsVolumeSilent(Call &c)
+        {
+            for (;;)
+            {
+                if (c.call(fn::CpGetVPSlotVolume, {adsSlot(c, 0x64)}) == 0)
+                    return kAdsVolume.leave(c, 0);
+                uint32_t v;
+                if (!iop::wait(c, DelayThread, {100}, kAdsVolumeWait, v))
+                    return;
+            }
+        }
+        void adsVolumeFadeSecond(Call &c)
+        {
+            c.call(fn::CpSetVPSlotVolume, {adsSlot(c, 0x64), 0x10, 0x10, 0xe000});
+            uint32_t v;
+            if (iop::wait(c, DelayThread, {100}, kAdsVolumeSecond, v))
+                adsVolumeSilent(c);
+        }
+        void adsSetVolumeDirect(Call &c)
+        {
+            const uint32_t fp = kAdsVolume.enter(c, kGp, 1);
+            const uint32_t volume = c.r32(fp + 0x28);
+            if (volume == 0)
+            {
+                c.call(fn::CpSetVPSlotVolume, {adsSlot(c, 0x60), 0x10, 0x10, 0xe000});
+                uint32_t v;
+                if (iop::wait(c, DelayThread, {100}, kAdsVolumeFirst, v))
+                    adsVolumeFadeSecond(c);
+                return;
+            }
+            const uint32_t l = (volume >> 16) & 0xff, r = volume & 0xff;
+            const uint32_t left = (l * l * l) >> 10, right = (r * r * r) >> 10;
+            c.w32(fp + 0x14, left);
+            c.w32(fp + 0x18, right);
+            if (c.r32(gAdsInfo + 0x10) == 1)
+            {
+                c.call(fn::CpSetVPSlotVolume, {adsSlot(c, 0x60), left & 0x3fff, right & 0x3fff, 0});
+                c.call(fn::CpSetVPSlotVolume, {adsSlot(c, 0x64), 0, 0, 0});
+            }
+            else if (c.r32(gAdsInfo + 0x10) == 2)
+            {
+                c.call(fn::CpSetVPSlotVolume, {adsSlot(c, 0x60), left & 0x3fff, 0, 0});
+                c.call(fn::CpSetVPSlotVolume, {adsSlot(c, 0x64), 0, right & 0x3fff, 0});
+            }
+            kAdsVolume.leave(c, 0);
+        }
+        void adsGetVolumeDirect(Call &c)
+        {
+            const uint32_t volume = c.r32(gAdsEnv + 0x68);
+            c.ret((((volume >> 16) & 0xff) << 16) | (volume & 0xff));
+        }
+        // adsTransData(channel, half): a channel's buffered half sent to its SPU2 buffer.
+        void adsTransData(Call &c)
+        {
+            const uint32_t channel = c.arg(0), side = c.arg(1);
+            const uint32_t half = c.r32(gAdsOneChBuf_half);
+            c.call(sceSdVoiceTrans, {static_cast<uint32_t>(c.s16(gAdsEnv + 0x5c)), 0, c.r32(gBufIop + 4 * channel),
+                                     half * side + c.r32(gAdsEnv + 0x4c + 4 * channel), half});
+            c.ret(0);
+        }
+        // The loop flags of an ADPCM half: the first half starts a loop (6), the second ends it (3) back to it.
+        void adsMarkHalf(Call &c, uint32_t buffer, uint32_t bytes, uint32_t side)
+        {
+            c.w8(buffer + 1, side == 0 ? 6 : 2);
+            c.w8(buffer + 0x11, 2);
+            c.w8(buffer + bytes - 0xf, side == 0 ? 2 : 3);
+            c.call(FlushDcache, {});
+        }
+        // adsMakeData(bytes, half): what was read (gBufIOPFile) split into the channels' buffers (stereo: blocks of
+        // the interleave, alternately), the loop flags set.
+        void adsMakeData(Call &c)
+        {
+            const int32_t bytes = c.sarg(0);
+            const uint32_t side = c.arg(1);
+            if (c.r32(gAdsInfo + 0x10) == 1)
+            {
+                c.call(memmove_, {c.r32(gBufIop), c.r32(gBufIOPFile), uint32_t(bytes)});
+                if (side <= 1)
+                    adsMarkHalf(c, c.r32(gBufIop), uint32_t(bytes), side);
+            }
+            else if (c.r32(gAdsInfo + 0x10) == 2)
+            {
+                for (int32_t at = 0; at < bytes; at += 2 * c.s32(gAdsInfo + 0x2c))
+                {
+                    c.call(memmove_, {c.r32(gBufIop) + uint32_t(at / 2), c.r32(gBufIOPFile) + uint32_t(at), c.r32(gAdsInfo + 0x2c)});
+                    c.call(memmove_, {c.r32(gBufIop2) + uint32_t(at / 2),
+                                      c.r32(gBufIOPFile) + c.r32(gAdsInfo + 0x2c) + uint32_t(at), c.r32(gAdsInfo + 0x2c)});
+                }
+                if (side <= 1)
+                {
+                    adsMarkHalf(c, c.r32(gBufIop), uint32_t(bytes / 2), side);
+                    adsMarkHalf(c, c.r32(gBufIop2), uint32_t(bytes / 2), side);
+                }
+            }
+            c.ret(0);
+        }
+        // The thread's priority raised to 0x51 while it reads from the disc (source 0x8000), then back to 0x1b.
+        void adsThreadPrioDown(Call &c)
+        {
+            if (c.r32(gAdsEnv) != 0x8000)
+                return c.ret(0);
+            c.ret(c.call(ChangeThreadPriority, {c.r32(gAdsThreadID), 0x51}) ? 0xffffffffu : 0);
+        }
+        void adsThreadPrioUp(Call &c)
+        {
+            if (c.r32(gAdsEnv) != 0x8000)
+                return c.ret(0);
+            c.ret(c.call(ChangeThreadPriority, {c.r32(gAdsThreadID), 0x1b}) ? 0xffffffffu : 0);
+        }
+        // `bytes` of the stream read from the EE (source 1) into `to`.
+        void adsFromEE(Call &c, uint32_t from, uint32_t to, uint32_t bytes)
+        {
+            c.w32(gIOPJSLCom + 8, from);
+            c.w32(gIOPJSLCom + 0xc, to);
+            c.w32(gIOPJSLCom + 0x10, bytes);
+            c.w32(gIOPJSLCom + 0x14, 0);
+            c.w32(gIOPJSLCom + 0x18, 0);
+            c.call(fn::CpCall_EESndDriver, {0x10000, gIOPJSLCom});
+        }
+        // The end of what was read padded with silent blocks (0x20 bytes a channel).
+        void adsPad(Call &c, uint32_t end)
+        {
+            const uint32_t channels = c.r32(gAdsInfo + 0x10);
+            if (channels == 1 || channels == 2)
+            {
+                c.w32(gAdsPadingSize, channels == 1 ? 0x20 : 0x40);
+                for (uint32_t k = 0; k < (channels == 1 ? 2u : 4u); ++k)
+                    c.w8(c.r32(gBufIOPFile) + end - 0xf - 0x10 * k, 0);
+                c.call(FlushDcache, {});
+            }
+            else
+                c.w32(gAdsPadingSize, 0);
+        }
+        // adsLoadData(half): the next half buffer's worth of the stream read and split (-5 if the thread's priority
+        // does not change); at the end the rest, padded, ending the stream (or, looping, the start read after it).
+        void adsLoadData(Call &c)
+        {
+            const uint32_t side = c.arg(0);
+            const uint32_t want = c.r32(gAdsOneChBuf_half) * c.r32(gAdsInfo + 0x10);
+            const uint32_t left = c.r32(gAdsInfo + 0x28) - c.r32(gAdsInfo + 0x34);
+            const uint32_t source = c.r32(gAdsEnv) & 0x7fff;
+            uint32_t got = 0;
+            auto readFile = [&](uint32_t to, uint32_t bytes) {
+                if (c.call(fn::adsThreadPrioDown, {}))
+                    return false;
+                got = c.call(ioRead, {c.r32(gFd), to, bytes});
+                return c.call(fn::adsThreadPrioUp, {}) == 0;
+            };
+            if (static_cast<int32_t>(want) < static_cast<int32_t>(left))
+            {
+                if (source == 0)
+                {
+                    if (!readFile(c.r32(gBufIOPFile), want))
+                        return c.ret(0xfffffffbu);
+                }
+                else if (source == 1)
+                {
+                    adsFromEE(c, c.r32(gAdsEnv + 4) + c.r32(gAdsInfo + 0x34), c.r32(gBufIOPFile), want);
+                    got = want;
+                }
+                c.w32(gAdsInfo + 0x34, c.r32(gAdsInfo + 0x34) + want);
+                c.call(fn::adsMakeData, {want, side});
+                c.w32(gTransLastRemainFlag, 0);
+                return c.ret(0);
+            }
+            if (c.r32(gAdsEnv + 0x48) == 0)
+                c.call(memset_, {c.r32(gBufIOPFile), 0, c.r32(gAdsOneChBuf_size)});
+            if (source == 0)
+            {
+                if (!readFile(c.r32(gBufIOPFile), left))
+                    return c.ret(0xfffffffbu);
+            }
+            else if (source == 1)
+            {
+                adsFromEE(c, c.r32(gAdsEnv + 4) + c.r32(gAdsInfo + 0x34), c.r32(gBufIOPFile), left);
+                got = left;
+            }
+            adsPad(c, got);
+            if (c.r32(gAdsEnv + 0x48) == 0)
+            {
+                int32_t bytes = static_cast<int32_t>(got - c.r32(gAdsPadingSize));
+                if (bytes < 0)
+                    bytes = 0;
+                c.w8(c.r32(gBufIOPFile) + 1, 2);
+                c.w8(c.r32(gBufIOPFile) + 0x11, 2);
+                c.w8(c.r32(gBufIOPFile) + uint32_t(bytes) - 0xf, 3);
+                c.call(FlushDcache, {});
+                c.call(fn::adsMakeData, {uint32_t(bytes), side});
+                c.w32(gReadSizeRemain, uint32_t(bytes));
+            }
+            else if (c.r32(gAdsEnv + 0x48) == 1)
+            {
+                const uint32_t pad = c.r32(gAdsPadingSize);
+                const uint32_t to = c.r32(gBufIOPFile) + left - pad, bytes = (want - left) + pad;
+                if (source == 0)
+                {
+                    if (c.call(fn::adsThreadPrioDown, {}))
+                        return c.ret(0xfffffffbu);
+                    c.call(ioLseek, {c.r32(gFd), (c.r32(gAdsInfo + 0x18) << 4) + 0x28, 0});
+                    got = c.call(ioRead, {c.r32(gFd), to, bytes});
+                    if (c.call(fn::adsThreadPrioUp, {}))
+                        return c.ret(0xfffffffbu);
+                }
+                else if (source == 1)
+                {
+                    adsFromEE(c, c.r32(gAdsEnv + 4) + (c.r32(gAdsInfo + 0x18) << 4), to, bytes);
+                    got = bytes;
+                }
+                c.w32(gAdsInfo + 0x34, got + (c.r32(gAdsInfo + 0x18) << 4));
+                const uint32_t channels = c.r32(gAdsInfo + 0x10);
+                if (channels == 1 || channels == 2)
+                {
+                    for (uint32_t k = 0; k < (channels == 1 ? 2u : 4u); ++k)
+                        c.w8(c.r32(gBufIOPFile) + want - 0xf - 0x10 * k, 0);
+                    c.call(FlushDcache, {});
+                }
+                c.call(fn::adsMakeData, {want, side});
+            }
+            c.w32(gTransLastRemainFlag, 1);
+            c.ret(0);
+        }
+        // adsSpuStop: the voices faded out (sleeping, as adsSetVolumeDirect does) and keyed off, the interrupt off.
+        constexpr iop::Frame kAdsSpuStop{0x20, 0x10};
+        constexpr uint32_t kAdsSpuStopFaded = 0x64114;
+        void adsSpuStopFaded(Call &c)
+        {
+            c.call(fn::CpSetSWVoiceKeyOff, {adsCore(c, 0x8000), adsVoices(c)});
+            c.call(sceSdSetCoreAttr, {adsCore(c, 4), 0});
+            c.w32(gAdsStatus, 0);
+            c.w32(gAdsStop, 0);
+            kAdsSpuStop.leave(c, 0);
+        }
+        void adsSpuStop(Call &c)
+        {
+            kAdsSpuStop.enter(c, kGp, 0);
+            uint32_t v;
+            if (iop::wait(c, fn::adsSetVolumeDirect, {0}, kAdsSpuStopFaded, v))
+                adsSpuStopFaded(c);
+        }
+        void print_gAdsEnv(Call &c) { c.ret(c.e.cpu.gpr[28]); }     // (prints nothing in this build)
+        void showADSFileHeada(Call &c) { c.ret(c.e.cpu.gpr[28]); } // (prints nothing in this build)
+        // adsMakeFreeThread: the stream's thread and semaphore deleted.
+        void adsMakeFreeThread(Call &c)
+        {
+            if (c.r32(gAdsThreadID))
+            {
+                c.call(TerminateThread, {c.r32(gAdsThreadID)});
+                c.call(DeleteThread, {c.r32(gAdsThreadID)});
+                c.w32(gAdsThreadID, 0);
+            }
+            uint32_t v = 0;
+            if (c.r32(gAdsSem))
+            {
+                v = c.call(DeleteSema, {c.r32(gAdsSem)});
+                c.w32(gAdsSem, 0);
+            }
+            c.w32(gAdsInitialFlag, 0);
+            c.ret(v);
+        }
+        // adsAllocMemory / adsMakeFreeMemory: the read buffer (a channel's size, 0x100 bytes of header before it)
+        // and the two channels' half buffers.
+        void adsAllocMemory(Call &c)
+        {
+            c.call(CpuDisableIntr, {});
+            c.w32(gBufIOPFile, c.call(AllocSysMemory, {0, c.r32(gAdsOneChBuf_size) + 0x100, 0}));
+            c.w32(gBufIOPFile, c.r32(gBufIOPFile) + 0x100);
+            c.w32(gBufIop, c.call(AllocSysMemory, {0, c.r32(gAdsOneChBuf_half), 0}));
+            c.w32(gBufIop2, c.call(AllocSysMemory, {0, c.r32(gAdsOneChBuf_half), 0}));
+            c.call(CpuEnableIntr, {});
+            c.call(fn::CpShowIOPRemainMemory, {});
+            c.ret(0);
+        }
+        void adsMakeFreeMemory(Call &c)
+        {
+            c.call(CpuDisableIntr, {});
+            if (c.r32(gBufIOPFile) != 0xffffffffu)
+            {
+                c.w32(gBufIOPFile, c.r32(gBufIOPFile) - 0x100);
+                c.call(FreeSysMemory, {c.r32(gBufIOPFile)});
+            }
+            if (c.r32(gBufIop) != 0xffffffffu)
+                c.call(FreeSysMemory, {c.r32(gBufIop)});
+            if (c.r32(gBufIop2) != 0xffffffffu)
+                c.call(FreeSysMemory, {c.r32(gBufIop2)});
+            c.call(CpuEnableIntr, {});
+            c.w32(gBufIOPFile, 0xffffffffu);
+            c.w32(gBufIop, 0xffffffffu);
+            c.w32(gBufIop2, 0xffffffffu);
+            c.ret(0);
+        }
+        // adsInit(env): buffers sized from the request, any stream stopped and closed, the memory, semaphore and
+        // thread (priority 0x1b, 8 KB) made again.
+        constexpr iop::Frame kAdsInit{0x48, 0x10};
+        constexpr uint32_t kAdsInitStopped = 0x64650;
+        void adsInitMake(Call &c, uint32_t fp)
+        {
+            c.call(fn::adsMakeFreeMemory, {});
+            c.call(fn::adsMakeFreeThread, {});
+            c.call(fn::adsAllocMemory, {});
+            if (c.r32(gAdsSem) == 0)
+            {
+                c.w32(fp + 0x20, 0);
+                c.w32(fp + 0x24, 1);
+                c.w32(fp + 0x18, 0);
+                c.w32(gAdsSem, c.call(CreateSema, {fp + 0x18}));
+            }
+            if (c.r32(gAdsThreadID) == 0)
+            {
+                c.w32(fp + 0x28, 0x2000000);
+                c.w32(fp + 0x30, fn::_adsPlayTask);
+                c.w32(fp + 0x38, 0x1b);
+                c.w32(fp + 0x34, 0x2000);
+                c.w32(fp + 0x2c, 0);
+                c.w32(gAdsThreadID, c.call(CreateThread, {fp + 0x28}));
+                c.call(StartThread, {c.r32(gAdsThreadID), 0});
+            }
+            c.w32(gAdsInitialFlag, 1);
+            c.w32(gAdsIsPlaying, 0);
+            kAdsInit.leave(c, 0);
+        }
+        void adsInitStopped(Call &c)
+        {
+            if (c.r32(gAdsStop))
+                throw std::runtime_error("SNDDRVCD: adsInit waits for the stream to stop");
+            c.call(fn::adsClose, {});
+            adsInitMake(c, iop::Frame::at(c));
+        }
+        void adsInit(Call &c)
+        {
+            const uint32_t fp = kAdsInit.enter(c, kGp, 1);
+            const uint32_t env = c.r32(fp + 0x48);
+            c.call(sceSdSetCoreAttr, {adsCore(c, 4), 0});
+            c.w32(gAdsOneChBuf_size, c.r32(env + 0x54));
+            c.w32(gAdsOneChBuf_half, c.r32(env + 0x58));
+            if (c.r32(gAdsInitialFlag) == 1)
+            {
+                uint32_t v;
+                if (iop::wait(c, fn::adsSpuStop, {}, kAdsInitStopped, v))
+                    adsInitStopped(c);
+                return;
+            }
+            adsInitMake(c, fp);
+        }
+        // adsOpen(env): the EE told a stream plays (its status +0x20), the request kept, any stream stopped and closed,
+        // the interrupt handlers set, the file opened (tried again every 100 us: the function sleeps there) and its
+        // header read (or both read from the EE), the voices set up (raw pitch from the rate, the stream's envelope,
+        // the buffers, effect mixing). -5 the thread's priority does not change.
+        constexpr iop::Frame kAdsOpen{0x28, 0x18};
+        constexpr uint32_t kAdsOpenStopped = 0x647d0, kAdsOpenRetry = 0x6496c;
+        void adsOpenVoices(Call &c)
+        {
+            c.w32(gAdsInfo + 0x28, c.r32(gAdsInfo + 0x24));
+            c.w32(gAdsInfo + 0x2c, c.r32(gAdsInfo + 0x14));
+            c.w32(gAdsInfo + 0x30, 0x28);
+            c.w32(gAdsInfo + 0x34, 0);
+            if (c.s32(gAdsInfo + 0x18) < 0)
+                c.w32(gAdsInfo + 0x18, 0);
+            if (c.s32(gAdsInfo + 0x1c) < 0)
+                c.w32(gAdsInfo + 0x1c, 0);
+            c.call(fn::showADSFileHeada, {});
+            for (const auto [voiceAt, bufferAt] : {std::pair{0x60u, 0x4cu}, std::pair{0x64u, 0x50u}})
+            {
+                const uint32_t slot = adsSlot(c, voiceAt);
+                c.call(fn::CpSetVPSlotVolume, {slot, 0, 0, 0});
+                const uint32_t pitch = div48000(static_cast<int32_t>(c.r32(gAdsInfo + 0xc) << 12)) & 0xffff;
+                c.call(fn::CpSetVPSlotPitch, {(slot | 0x8000) & 0xffff, 0, 0, 0, 0, pitch});
+                c.call(fn::CpSetVPSlotEnvelope, {(slot | 0x8000) & 0xffff, 0, 0xf1fc0});
+                c.call(fn::CpSetADRWaveStart, {slot, c.r32(gAdsEnv + bufferAt)});
+            }
+            c.call(fn::CpSetSWVoiceMixing, {adsSlot(c, 0x60), 0x1100});
+            c.call(fn::CpSetSWVoiceMixing, {adsSlot(c, 0x64), 0x1100});
+            kAdsOpen.leave(c, 0);
+        }
+        void adsOpenFile(Call &c)
+        {
+            for (;;)
+            {
+                c.w32(gFd, c.call(ioOpen, {gAdsEnv + 8, 1}));
+                if (c.s32(gFd) >= 0)
+                    break;
+                uint32_t v;
+                if (!iop::wait(c, DelayThread, {100}, kAdsOpenRetry, v))
+                    return;
+            }
+            c.call(ioLseek, {c.r32(gFd), 0, 0});
+            c.call(ioRead, {c.r32(gFd), gAdsInfo, 0x20});
+            c.call(ioRead, {c.r32(gFd), gAdsInfo + 0x20, 8});
+            if (c.call(fn::adsThreadPrioUp, {}))
+                return kAdsOpen.leave(c, 0xfffffffbu);
+            adsOpenVoices(c);
+        }
+        void adsOpenHandlers(Call &c, uint32_t fp)
+        {
+            const uint32_t env = c.r32(fp + 0x28);
+            c.call(fn::print_gAdsEnv, {gAdsEnv});
+            c.call(DisableIntr, {9, gOldstat});
+            c.call(sceSdSetCoreAttr, {adsCore(c, 4), 0});
+            c.w32(gToTransHandlerData, c.r32(gAdsSem));
+            c.call(memcpy_, {gToTransHandlerData + 4, env, 0x6c});
+            c.call(sceSdSetTransIntrHandler, {c.r32(gAdsEnv + 0x5c), fn::_adsSpu2TransInt, gToTransHandlerData});
+            c.w32(gToSPU2HandlerData, c.r32(gAdsSem));
+            c.w32(gToSPU2HandlerData + 4, gAdsStop);
+            c.w32(gToSPU2HandlerData + 8, gTransLastRemainFlag);
+            c.w32(gToSPU2HandlerData + 0xc, gAdsEnv + 0x48);
+            c.w32(gToSPU2HandlerData + 0x10, gAdsStatus);
+            c.call(memcpy_, {gToSPU2HandlerData + 0x18, env, 0x6c});
+            c.call(sceSdSetSpu2IntrHandler, {fn::_adsSpu2Int, gToSPU2HandlerData});
+            c.call(EnableIntr, {9});
+            const uint32_t source = c.r32(gAdsEnv) & 0x7fff;
+            if (source == 0)
+            {
+                if (c.call(fn::adsThreadPrioDown, {}))
+                    return kAdsOpen.leave(c, 0xfffffffbu);
+                return adsOpenFile(c);
+            }
+            if (source == 1)
+            {
+                adsFromEE(c, c.r32(gAdsEnv + 4), gAdsInfo, 0x20);
+                adsFromEE(c, c.r32(gAdsEnv + 4) + 0x20, gIOPStat + 0x40, 0x10);
+                c.call(memmove_, {gAdsInfo + 0x20, gIOPStat + 0x40, 8});
+                c.w32(gAdsEnv + 4, c.r32(gAdsEnv + 4) + 0x30);
+            }
+            adsOpenVoices(c);
+        }
+        void adsOpenStopped(Call &c)
+        {
+            if (c.r32(gAdsStop))
+                throw std::runtime_error("SNDDRVCD: adsOpen waits for the stream to stop");
+            c.call(fn::adsClose, {});
+            c.w32(gAdsIsPlaying, 0);
+            c.w32(gAdsPauseFlag, 0);
+            adsOpenHandlers(c, iop::Frame::at(c));
+        }
+        void adsOpen(Call &c)
+        {
+            const uint32_t fp = kAdsOpen.enter(c, kGp, 1);
+            c.w32(gNowAdsPlaying, 1);
+            c.call(fn::CpTransDma_IOPToEE, {gNowAdsPlaying, c.r32(gAdrEEStat) + 0x20, 4, 0, 0});
+            c.call(memcpy_, {gAdsEnv, c.r32(fp + 0x28), 0x6c});
+            if (c.r32(gAdsInitialFlag) == 1)
+            {
+                uint32_t v;
+                if (iop::wait(c, fn::adsSpuStop, {}, kAdsOpenStopped, v))
+                    adsOpenStopped(c);
+                return;
+            }
+            adsOpenHandlers(c, fp);
+        }
+        void adsOpenRetry(Call &c) { adsOpenFile(c); }
+        // adsClose: the file closed. -5 the thread's priority does not change.
+        void adsClose(Call &c)
+        {
+            if ((c.r32(gAdsEnv) & 0x7fff) == 0 && c.s32(gFd) >= 0)
+            {
+                if (c.call(fn::adsThreadPrioDown, {}))
+                    return c.ret(0xfffffffbu);
+                c.call(ioClose, {c.r32(gFd)});
+                if (c.call(fn::adsThreadPrioUp, {}))
+                    return c.ret(0xfffffffbu);
+                c.w32(gFd, 0xffffffffu);
+            }
+            c.ret(0);
+        }
+        // adsPlay: a paused stream resumed where it was (its volume back), or a stream started (silent, status
+        // 0x1100: the thread fills both buffers first); the thread woken.
+        constexpr iop::Frame kAdsPlay{0x20, 0x10};
+        constexpr uint32_t kAdsPlayResumed = 0x64fe8, kAdsPlayStarted = 0x65190;
+        void adsPlayWake(Call &c)
+        {
+            c.call(SignalSema, {c.r32(gAdsSem)});
+            kAdsPlay.leave(c, 0);
+        }
+        void adsPlayResumed(Call &c)
+        {
+            c.w32(gAdsVolumeBack, 0);
+            const uint32_t channels = c.r32(gAdsInfo + 0x10);
+            if (channels == 1)
+            {
+                c.call(fn::CpSetADRWaveStart, {adsSlot(c, 0x60), c.r32(gAdsPausePos)});
+                c.call(fn::CpSetSWVoiceKeyOn, {(c.r16(gAdsEnv + 0x60) + 0x18) & 0xffff, 0});
+            }
+            else if (channels == 2)
+            {
+                c.call(fn::CpSetADRWaveStart, {adsSlot(c, 0x60), c.r32(gAdsPausePos)});
+                c.call(fn::CpSetADRWaveStart, {adsSlot(c, 0x64), c.r32(gAdsPausePos2)});
+                c.call(fn::CpSetSWVoiceKeyOn, {adsCore(c, 0x8000), adsVoices(c)});
+            }
+            c.w32(gAdsStatus, c.r32(gAdsStatusBack));
+            adsPlayWake(c);
+        }
+        void adsPlayStarted(Call &c)
+        {
+            c.w32(gAdsStatus, 0x1100);
+            c.w32(gAdsIsPlaying, 1);
+            adsPlayWake(c);
+        }
+        void adsPlay(Call &c)
+        {
+            kAdsPlay.enter(c, kGp, 0);
+            if (c.r32(gAdsInitialFlag) == 0)
+                return kAdsPlay.leave(c, 0);
+            c.w32(kAdsDone, 0);
+            uint32_t v;
+            if (c.r32(gAdsStatus) == 0x6000)
+            {
+                if (iop::wait(c, fn::adsSetVolumeDirect, {c.r32(gAdsVolumeBack)}, kAdsPlayResumed, v))
+                    adsPlayResumed(c);
+                return;
+            }
+            if (c.r32(gAdsIsPlaying) == 0)
+            {
+                if (iop::wait(c, fn::adsSetVolumeDirect, {0}, kAdsPlayStarted, v))
+                    adsPlayStarted(c);
+                return;
+            }
+            adsPlayWake(c);
+        }
+        // adsStop: faded out; the thread stops the stream (0x7000) when it next runs.
+        constexpr iop::Frame kAdsStop{0x20, 0x10};
+        constexpr uint32_t kAdsStopFaded = 0x65204;
+        void adsStopFaded(Call &c)
+        {
+            if (c.r32(gAdsStatus) != 0)
+            {
+                c.w32(gAdsStop, 1);
+                c.w32(gAdsStatus, 0x7000);
+            }
+            kAdsStop.leave(c, 0);
+        }
+        void adsStop(Call &c)
+        {
+            kAdsStop.enter(c, kGp, 2);
+            uint32_t v;
+            if (iop::wait(c, fn::adsSetVolumeDirect, {0}, kAdsStopFaded, v))
+                adsStopFaded(c);
+        }
+        // adsPause: where the voices are kept (32-byte blocks), the volume kept, faded out, keyed off.
+        constexpr iop::Frame kAdsPause{0x20, 0x10};
+        constexpr uint32_t kAdsPauseFaded = 0x653d8;
+        void adsPauseFaded(Call &c)
+        {
+            c.call(fn::CpSetSWVoiceKeyOff, {adsCore(c, 0x8000), adsVoices(c)});
+            c.w32(gAdsPauseFlag, 1);
+            kAdsPause.leave(c, 0);
+        }
+        void adsPause(Call &c)
+        {
+            kAdsPause.enter(c, kGp, 2);
+            if (c.r32(gAdsStatus) == 0x6000 || c.r32(gAdsPauseFlag) == 1)
+                return kAdsPause.leave(c, 0);
+            const uint32_t channels = c.r32(gAdsInfo + 0x10);
+            if (channels == 1)
+                c.w32(gAdsPausePos, c.call(fn::CpGetADRNextTransWave, {adsSlot(c, 0x60)}));
+            else if (channels == 2)
+            {
+                c.w32(gAdsPausePos, c.call(fn::CpGetADRNextTransWave, {adsSlot(c, 0x60)}));
+                c.w32(gAdsPausePos2, c.call(fn::CpGetADRNextTransWave, {adsSlot(c, 0x64)}));
+                c.w32(gAdsPausePos, c.r32(gAdsPausePos) & ~0x1fu);
+                c.w32(gAdsPausePos2, c.r32(gAdsPausePos2) & ~0x1fu);
+            }
+            c.w32(gAdsVolumeBack, c.call(fn::adsGetVolumeDirect, {}));
+            uint32_t v;
+            if (iop::wait(c, fn::adsSetVolumeDirect, {0}, kAdsPauseFaded, v))
+                adsPauseFaded(c);
+        }
+        // adsVolumeSet(_, env): the request's volume (+0x68) kept and set (0 fades out, sleeping).
+        constexpr iop::Frame kAdsVolumeSet{0x20, 0x10};
+        constexpr uint32_t kAdsVolumeSetDone = 0x654a4;
+        void adsVolumeSetDone(Call &c) { kAdsVolumeSet.leave(c, 0); }
+        void adsVolumeSet(Call &c)
+        {
+            const uint32_t fp = kAdsVolumeSet.enter(c, kGp, 2);
+            c.w32(gAdsEnv + 0x68, c.r32(c.r32(fp + 0x24) + 0x68));
+            uint32_t v;
+            if (iop::wait(c, fn::adsSetVolumeDirect, {c.r32(gAdsEnv + 0x68)}, kAdsVolumeSetDone, v))
+                adsVolumeSetDone(c);
+        }
+        void adsVolumeGet(Call &c) { c.ret(c.call(fn::adsGetVolumeDirect, {})); }
+        void adsCheckPlayEnd(Call &c) { c.ret(c.r32(kAdsDone)); }
+        // adsKillThread: the stream stopped unless it ended, closed, its thread and memory freed.
+        constexpr iop::Frame kAdsKill{0x20, 0x10};
+        constexpr uint32_t kAdsKillStopped = 0x65590;
+        void adsKillStopped(Call &c)
+        {
+            c.call(fn::adsClose, {});
+            c.call(fn::adsMakeFreeThread, {});
+            c.call(fn::adsMakeFreeMemory, {});
+            kAdsKill.leave(c, 0);
+        }
+        void adsKillThread(Call &c)
+        {
+            kAdsKill.enter(c, kGp, 0);
+            if (c.call(fn::adsCheckPlayEnd, {}) == 0)
+            {
+                uint32_t v;
+                if (!iop::wait(c, fn::adsSpuStop, {}, kAdsKillStopped, v))
+                    return;
+            }
+            adsKillStopped(c);
+        }
+
+        // _adsPlayTask: each time gAdsSem is signalled, the stream's state moves on: 0x1100 the first half read and
+        // sent (0x1300 stereo's second channel), 0x1200 the second half (0x1400), 0x1500 the voices started (the
+        // interrupt at the second half), 0x5000 playing: a half read and sent (gTransStat 0, 1 for stereo's other
+        // channel), then (2) the interrupt moved to the other half (or the stream's end) and the halves swapped;
+        // 0x6000 paused; 0x7000 stopped (the EE told, status +0x20). Its sleeps (WaitSema, and in adsSpuStop and
+        // adsSetVolumeDirect) are in its compiled frame.
+        constexpr iop::Frame kAdsTask{0x28, 0x18};
+        constexpr uint32_t kAdsTaskWoke = 0x62998, kAdsTaskStopped = 0x62ecc, kAdsTaskStarted = 0x62f4c;
+        enum class TaskStep { start, loop, away };
+        void adsTaskStopped(Call &c)
+        {
+            c.w32(kAdsDone, 1);
+            c.w32(gNowAdsPlaying, 0);
+            c.call(fn::CpTransDma_IOPToEE, {gNowAdsPlaying, c.r32(gAdrEEStat) + 0x20, 4, 0, 0});
+        }
+        void adsTaskStarted(Call &c)
+        {
+            c.w32(gAdsStatus, 0x5000);
+            c.call(sceSdSetCoreAttr, {adsCore(c, 4), 1});
+            const uint32_t channels = c.r32(gAdsInfo + 0x10);
+            if (channels == 1)
+                c.call(fn::CpSetSWVoiceKeyOn, {(c.r16(gAdsEnv + 0x60) + 0x18) & 0xffff, 0});
+            else if (channels == 2)
+                c.call(fn::CpSetSWVoiceKeyOn, {adsCore(c, 0x8000), adsVoices(c)});
+            c.w32(gAdsStart, 0);
+        }
+        TaskStep adsTaskStep(Call &c)
+        {
+            auto byChannels = [&](uint32_t mono, uint32_t stereo, uint32_t at) {
+                const uint32_t channels = c.r32(gAdsInfo + 0x10);
+                if (channels == 1)
+                    c.w32(at, mono);
+                else if (channels == 2)
+                    c.w32(at, stereo);
+            };
+            if (c.r32(gAdsPauseFlag) == 1)
+            {
+                c.w32(gAdsPauseFlag, 0);
+                c.w32(gAdsStatusBack, c.r32(gAdsStatus));
+                c.w32(gAdsStatus, 0x6000);
+            }
+            switch (c.r32(gAdsStatus))
+            {
+            case 0x1100:
+                c.call(fn::adsLoadData, {0});
+                c.call(fn::adsTransData, {0, 0});
+                byChannels(0x1200, 0x1300, gAdsStatus);
+                break;
+            case 0x1300:
+                c.call(fn::adsTransData, {1, 0});
+                c.w32(gAdsStatus, 0x1200);
+                break;
+            case 0x1200:
+                c.call(fn::adsLoadData, {1});
+                c.call(fn::adsTransData, {0, 1});
+                byChannels(0x1500, 0x1400, gAdsStatus);
+                break;
+            case 0x1400:
+                c.call(fn::adsTransData, {1, 1});
+                c.w32(gAdsStatus, 0x1500);
+                break;
+            case 0x1500:
+                c.w32(kAdsDone, 0);
+                c.call(sceSdSetCoreAttr, {adsCore(c, 4), 0});
+                c.call(fn::CpSetADRInterrupt, {c.r16(gAdsEnv + 0x5c), c.r32(gAdsEnv + 0x4c) + c.r32(gAdsOneChBuf_half)});
+                c.call(sceSdSetCoreAttr, {adsCore(c, 4), 1});
+                c.w32(gAdsStart, 1);
+                c.w32(gAdsStatus, 0x5000);
+                c.w32(gTransStat, 0);
+                c.w32(gBufSide, 0);
+                break;
+            case 0x5000:
+                switch (c.r32(gTransStat))
+                {
+                case 0:
+                    c.call(fn::adsLoadData, {c.r32(gBufSide)});
+                    if (c.r32(gBufSide) == 0)
+                        c.call(fn::adsTransData, {0, 0});
+                    else if (c.r32(gBufSide) == 1)
+                        c.call(fn::adsTransData, {0, 1});
+                    byChannels(2, 1, gTransStat);
+                    break;
+                case 1:
+                    if (c.r32(gBufSide) == 0)
+                        c.call(fn::adsTransData, {1, 0});
+                    else if (c.r32(gBufSide) == 1)
+                        c.call(fn::adsTransData, {1, 1});
+                    c.w32(gTransStat, 2);
+                    break;
+                case 2:
+                    c.call(sceSdSetCoreAttr, {adsCore(c, 4), 0});
+                    if (c.r32(gTransLastRemainFlag) == 1 && c.r32(gAdsEnv + 0x48) == 0)
+                        c.call(fn::CpSetADRInterrupt, {c.r16(gAdsEnv + 0x5c), c.r32(gAdsEnv + 0x4c) + c.r32(gReadSizeRemain)});
+                    else
+                        c.call(fn::CpSetADRInterrupt, {c.r16(gAdsEnv + 0x5c),
+                                                       c.r32(gAdsOneChBuf_half) * c.r32(gBufSide) + c.r32(gAdsEnv + 0x4c)});
+                    c.call(sceSdSetCoreAttr, {adsCore(c, 4), 1});
+                    c.w32(gBufSide, c.r32(gBufSide) == 0 ? 1 : 0);
+                    c.w32(gTransStat, 0);
+                    if (c.r32(gAdsStop) == 1)
+                        c.w32(gAdsStatus, 0x7000);
+                    break;
+                default: break;
+                }
+                break;
+            case 0x6000: c.w32(kAdsDone, 1); break;
+            case 0x7000:
+            {
+                if (c.call(fn::adsThreadPrioUp, {}))
+                {
+                    kAdsTask.leave(c, 0xfffffffbu); // the thread ends
+                    return TaskStep::away;
+                }
+                uint32_t v;
+                if (!iop::wait(c, fn::adsSpuStop, {}, kAdsTaskStopped, v))
+                    return TaskStep::away;
+                adsTaskStopped(c);
+                return TaskStep::loop;
+            }
+            default: break;
+            }
+            return TaskStep::start;
+        }
+        // From the head of the loop (or, start, the voices' start after a step).
+        void adsTaskLoop(Call &c, uint32_t fp, TaskStep step)
+        {
+            for (;;)
+            {
+                if (step == TaskStep::start && c.r32(gAdsStart) == 1)
+                {
+                    uint32_t v;
+                    if (!iop::wait(c, fn::adsSetVolumeDirect, {c.r32(gAdsEnv + 0x68)}, kAdsTaskStarted, v))
+                        return;
+                    adsTaskStarted(c);
+                }
+                uint32_t v;
+                if (!iop::wait(c, WaitSema, {c.r32(gAdsSem)}, kAdsTaskWoke, v))
+                    return;
+                c.w32(fp + 0x1c, v);
+                step = adsTaskStep(c);
+                if (step == TaskStep::away)
+                    return;
+            }
+        }
+        void _adsPlayTask(Call &c)
+        {
+            const uint32_t fp = kAdsTask.enter(c, kGp, 1);
+            adsTaskLoop(c, fp, TaskStep::loop);
+        }
+        void adsTaskWoke(Call &c)
+        {
+            const uint32_t fp = iop::Frame::at(c);
+            c.w32(fp + 0x1c, c.e.cpu.gpr[2]);
+            const TaskStep step = adsTaskStep(c);
+            if (step != TaskStep::away)
+                adsTaskLoop(c, fp, step);
+        }
+        void adsTaskStoppedResume(Call &c)
+        {
+            adsTaskStopped(c);
+            adsTaskLoop(c, iop::Frame::at(c), TaskStep::loop);
+        }
+        void adsTaskStartedResume(Call &c)
+        {
+            adsTaskStarted(c);
+            adsTaskLoop(c, iop::Frame::at(c), TaskStep::loop);
+        }
+
         // --- The EE's commands: _CpDivideIOPCom(command, data, size) and _CpDivideIOPCom_2 for the two wave sends
         // (their own thread, so a long send does not hold up the rest), the RPC servers' handlers. The command's
         // high 16 bits pick the export, its low byte is an argument for a few; the result goes back in the
@@ -2009,6 +2836,17 @@ namespace oni::drivers
         }
     } // namespace
 
+    namespace
+    {
+        // A resume point the recompiler did not admit as an entry (ONI_NATIVE_SOUND_COUNT=1 lists them): nothing
+        // sleeps under that call, so nothing ever goes on there.
+        void unadmitted(uint32_t address)
+        {
+            if (std::getenv("ONI_NATIVE_SOUND_COUNT"))
+                std::fprintf(stderr, "[oni:native-sound] resume %06x is not an entry\n", address);
+        }
+    } // namespace
+
     void bindSnddrvcd(bozo::native::irx::CompiledLibraries &host)
     {
         using iop::Call;
@@ -2029,6 +2867,64 @@ namespace oni::drivers
         iop::bind(host, 0x5994c, CpIOPComRecieve_2Thread);
         iop::bind(host, 0x599bc, receiveDone);
         iop::bind(host, 0x599d0, CpCreateIOPComRecieve_2Thread);
+        iop::bind(host, 0x626f0, _adsSpu2TransInt);
+        iop::bind(host, 0x627d8, _adsSpu2Int);
+        iop::bind(host, 0x62958, _adsPlayTask);
+        iop::bind(host, 0x63054, adsSetVolumeDirect);
+        iop::bind(host, 0x633e4, adsGetVolumeDirect);
+        iop::bind(host, 0x63468, adsTransData);
+        iop::bind(host, 0x6352c, adsMakeData);
+        iop::bind(host, 0x63964, adsLoadData);
+        iop::bind(host, 0x640ec, adsSpuStop);
+        iop::bind(host, 0x641b0, print_gAdsEnv);
+        iop::bind(host, 0x641ec, adsMakeFreeThread);
+        iop::bind(host, 0x64294, showADSFileHeada);
+        iop::bind(host, 0x64314, adsAllocMemory);
+        iop::bind(host, 0x643c8, adsMakeFreeMemory);
+        iop::bind(host, 0x644d4, adsThreadPrioDown);
+        iop::bind(host, 0x64550, adsThreadPrioUp);
+        iop::bind(host, 0x645cc, adsInit);
+        iop::bind(host, 0x64748, adsOpen);
+        iop::bind(host, 0x64ed8, adsClose);
+        iop::bind(host, 0x64f8c, adsPlay);
+        iop::bind(host, 0x651d4, adsStop);
+        iop::bind(host, 0x6524c, adsPause);
+        iop::bind(host, 0x65454, adsVolumeSet);
+        iop::bind(host, 0x654cc, adsVolumeGet);
+        iop::bind(host, 0x6552c, adsCheckPlayEnd);
+        iop::bind(host, 0x6555c, adsKillThread);
+        if (!iop::bindResume(host, 0x62998, adsTaskWoke))
+            unadmitted(0x62998);
+        if (!iop::bindResume(host, 0x62ecc, adsTaskStoppedResume))
+            unadmitted(0x62ecc);
+        if (!iop::bindResume(host, 0x62f4c, adsTaskStartedResume))
+            unadmitted(0x62f4c);
+        if (!iop::bindResume(host, 0x63300, adsVolumeFadeSecond))
+            unadmitted(0x63300);
+        if (!iop::bindResume(host, 0x63350, adsVolumeSilent))
+            unadmitted(0x63350);
+        if (!iop::bindResume(host, 0x633b4, adsVolumeSilent))
+            unadmitted(0x633b4);
+        if (!iop::bindResume(host, 0x64114, adsSpuStopFaded))
+            unadmitted(0x64114);
+        if (!iop::bindResume(host, 0x64650, adsInitStopped))
+            unadmitted(0x64650);
+        if (!iop::bindResume(host, 0x647d0, adsOpenStopped))
+            unadmitted(0x647d0);
+        if (!iop::bindResume(host, 0x6496c, adsOpenRetry))
+            unadmitted(0x6496c);
+        if (!iop::bindResume(host, 0x64fe8, adsPlayResumed))
+            unadmitted(0x64fe8);
+        if (!iop::bindResume(host, 0x65190, adsPlayStarted))
+            unadmitted(0x65190);
+        if (!iop::bindResume(host, 0x65204, adsStopFaded))
+            unadmitted(0x65204);
+        if (!iop::bindResume(host, 0x653d8, adsPauseFaded))
+            unadmitted(0x653d8);
+        if (!iop::bindResume(host, 0x654a4, adsVolumeSetDone))
+            unadmitted(0x654a4);
+        if (!iop::bindResume(host, 0x65590, adsKillStopped))
+            unadmitted(0x65590);
         iop::bind(host, 0x59a94, CpDivideIOPCom);
         iop::bind(host, 0x5a3c8, CpDivideIOPCom_2);
         for (const std::span<const Command> list : {std::span<const Command>(kCommands), std::span<const Command>(kCommands2)})
