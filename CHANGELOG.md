@@ -4,11 +4,19 @@ All notable changes for players. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-11-29
+
+The 3D drawing, the game's own graphics packets and the sound drivers now run as native code written for them, instead of emulating the PS2's vector units and GPU packets or running the sound processor's compiled code. The picture and the sound are the same; a frame takes about half the work.
+
 ### Changed
 - The 3D models and the characters' shadows are drawn natively from the game's own data instead of by emulating the PS2's vector unit: the same picture, about half the frame time.
 - The last vector-unit program the game runs on the CPU side (POLYCALC, for the sword trails and other polygon effects) is native too.
 - The graphics packets the game builds itself (sprites, the screen blur, rain and mist, hit sparks and dust, the pond, the hair's see-through parts) are read straight from the game's data instead of being decoded as PS2 GPU packets.
 - The sound driver and the synthesizer behind the music, sound effects and voices are written natively instead of running as code compiled from the PS2's sound processor: the same sound, sample for sample.
+
+### Known limits
+- The whole game was played through by a scripted test player (with cheats, and teleports where it could not find its way); a human playthrough with a controller is still to come.
+- Linux is not qualified; the release is Windows only.
 
 ## [0.2.0] - 2026-11-27
 
