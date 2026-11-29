@@ -5,11 +5,13 @@
 // read pointer (G + 0x5be0) on, counts it down (0x287221) and starts the next tag, or marks the queue idle (0x287220,
 // 0x287221 zero) at its end.
 //
-// Natively Md_tag_trans runs each queued chain at once on VIF1 and VU1 as runtime/oni_vu1.cpp has them (the translated
-// microprograms, their GIF packets drawn) and completes the whole queue (as if every transfer had ended).
+// Natively Md_tag_trans runs each queued chain at once and completes the whole queue (as if every transfer had ended):
+// a model Md_draw_entry_clip queued drawn from the game's own data (runtime/oni_vu1.cpp's native models,
+// docs/NATIVE_3D.md), anything else on VIF1 and VU1 as runtime/oni_vu1.cpp has them (the translated microprograms).
 #include "oni_render.h"
 
 #include "bozo/ee/dispatcher.h"
+#include "oni_functions.h"
 #include "oni_vu1.h"
 
 #include <cstdio>
@@ -54,6 +56,13 @@ namespace oni::model
                 oni::vu1::runChain(ram, spr, next);
             }
             ctx->pc = ctx->r[31].uw[0];
+        }
+        // Md_draw_entry_clip(pCw): the model's tag (its work's +0x60) noted with its OCW, then the game's own.
+        void drawEntryClip(uint8_t *ram, R5900Context *ctx, Runtime *rt)
+        {
+            const uint32_t ocw = ctx->r[4].uw[0];
+            oni::vu1::noteModel(read32(ram, ocw + 0xa0), ocw);
+            Md_draw_entry_clip_0x1316e0(ram, ctx, rt);
         }
     } // namespace
 
@@ -105,5 +114,6 @@ namespace oni::model
         r.registerFunction(0x101c50, dmaSend); // sceDmaSend
         r.registerFunction(0x101d28, dmaSendN); // sceDmaSendN
         r.registerFunction(0x130e40, tagTrans); // Md_tag_trans
+        r.registerFunction(0x1316e0, drawEntryClip); // Md_draw_entry_clip: each model's tag and OCW
     }
 } // namespace oni::model

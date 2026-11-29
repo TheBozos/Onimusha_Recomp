@@ -897,3 +897,25 @@ below 5). Stage 4 room 7, twelve grounds (G+0x93f9 = 0x287229, 0 to 11):
   crop, #157, #160, #163). Checked: NEW GAME's intro movie (3,781 pictures, sound with it), the ogre boss (leg 10)
   and the Queen Bee (leg 64) 100 s each through perfa.sh under the bench lock: 0 underruns, 60 fps, lowest queue
   15.3 / 5.1 ms; the older story states load; the OPTION pages, a save state written and loaded back.
+
+## Native 3D models (2026-11-29)
+
+- The models no longer go through VIF1, VU1 and GIF (docs/NATIVE_3D.md has the structures and the programs' maths).
+  `Md_draw_entry_clip` 0x1316e0 is overridden to note each model's tag with its OCW; when Md_tag_trans reaches that
+  tag, the model is gathered on the game's thread from where the game keeps it (the model work's object list as the
+  game linked it, each object's program from its head tag, `Gm.Wc` / `Gm.Ws`, `pLc` / `pLv`, `pWnmat`, each object's
+  Rgbf and TEST, each group's environment and the arrays its own batch tags point at) and drawn on the chains' worker
+  with the programs' maths (runtime/oni_native3d.cpp), its vertices kicked into the same GS state as the programs'.
+- How it was made exact: each program read from its translated listing; its maths in C++ checked against the program
+  on the same VU1 memory (`ONI_NATIVE3D_COMPARE=1`: 2.2 million vertices a scene, every STQ, RGBA, XYZF2 and ADC);
+  then the whole model gathered natively against the program's chain (`ONI_NATIVE3D=compare`): 187 story states,
+  47,735 models, 107 million vertex kicks identical. What that found: the joints are `pWnmat` (the world matrices
+  VU1 gets; `Lmat` is a joint's own, `pWmat` the next update); a program already in micro memory is started again
+  through `Vu_move_type[20]`; UVs are ITOF4; the sums must follow the VU's order (MULA, MADDA, MADDA, MADD); a
+  morphing object's, a cloth's and a cut part's arrays (Md_mat_cut_off: a copy of the weights whose strip flags hide
+  triangles) are wherever the group's batch tags point, so the arrays are read from there.
+- Results: window captures identical to the programs' (five scenes, two frames each); the game's RAM identical after
+  600 frames both ways; 600 headless frames in 3.0 s instead of 5.4; the window's frame work 2.5 ms instead of 5.0 at
+  the ogre boss, 3.1 instead of 5.7 at the Queen Bee. `ONI_NATIVE3D=0` brings the programs back.
+- Not native yet: the shadows' volumes (`shadow.c`'s `draw_parts`: a 21-qword box a part, the 457-pair `shadow`
+  program), and the programs no story state uses (`bc_cl`, `wld_bcl`, `spe`): a model using one keeps its chain.

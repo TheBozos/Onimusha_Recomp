@@ -70,6 +70,8 @@ human playthrough's feedback.
 | The first room: its cuts (Z buffer + IPU picture), its opening event with voices (ADS streams, the SPU2 interrupt) and subtitles, the HUD | ✅ |
 | Collision's VU0 program (POLYCALC) translated to C++ | ✅ |
 | Native 3D models: the 15 VU1 microprograms translated to C++, the models' VIF1 chains run natively, their GIF packets drawn (Samanosuke, Kaede, the soldiers) | ✅ |
+| The models drawn from the game's own data (vertex arrays, joints, camera, lights, draw state) with the programs' maths in C++: no VIF1, VU1 or GIF for them; identical to the programs on every story state, half the frame time ([docs/NATIVE_3D.md](docs/NATIVE_3D.md)) | ✅ |
+| The shadows' volumes drawn natively (still the translated `shadow` program) | ⏳ |
 | Shadows (the shadow volumes counted in an off-screen buffer, then darkening the frame), depth against the pre-rendered rooms (the cut's Z buffer) | ✅ |
 | The game playable: the first room drawn and controllable, its fight, the next room's event | ✅ |
 | The rest of the game, room by room: every stage, boss, puzzle and event through to the ending (the bot's run below) | ✅ |
@@ -408,6 +410,10 @@ disc files (game/) ──► tools/oni_prepare.py ──► resident ELF + 98 ov
 - Enemy and room code are `MWo3` modules inside the disc's `LMR` and `RDT` files, already linked at their slot
   (`0x4ba780`, `0x4c9500`, `0x4d8280`). Each module is its own generated image with its own function table; native
   dispatch checks the 64-byte header resident at the slot before selecting it.
+- The 3D models are drawn natively from the game's own structures ([docs/NATIVE_3D.md](docs/NATIVE_3D.md)): each model
+  `Md_draw_entry_clip` queues is read where the game keeps it (its vertex arrays, its joints' matrices, the frame's
+  camera, its lights and draw state) and drawn with the VU1 programs' maths in C++, checked equal to the translated
+  programs kick for kick on every story state. The shadows' volumes still run their translated VU1 program.
 - `SNDDRVCD.IRX` and Sony's synthesizer modules are relocated and compiled offline (BozoEngine's `tools/native_irx`);
   the game binds the driver over SIF RPC as on the console, and the driver's own calls back to the EE are served
   natively. Pad and card modules are answered at their SDK interfaces.

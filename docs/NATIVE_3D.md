@@ -1,0 +1,59 @@
+# Native 3D
+
+Onimusha's models drawn natively from the game's own data: no VIF1 interpretation, no VU1 microcode and no GIF packets
+between the game and BozoEngine's renderer for them. Before this, every model part went through `runtime/oni_vu1.cpp`:
+Md_tag_trans's DMA chain was walked, VIF1's commands run on a 16 KB VU1 memory, the translated microprograms
+(`tools/oni_vu1_gen.py`) built GIF packets in it, and those packets were parsed into draws.
+
+## How the game draws a model
+
+`Md_draw_entry_clip(pCw)` 0x1316e0 (md_trans.c) queues a model each frame. Its model work (`@anon34`, OCW+0x40):
+
+| OCW + | Field | What it is |
+| --- | --- | --- |
+| 0x90 | Obj_num | objects |
+| 0x91 | Jnt_num | joints |
+| 0x98 | pObj | `@anon3`, 0x80 an object: +4 its head tag, +8 / +0xc the links before / after it, +0x14 its environment (TEST), +0x1c its groups' environments (a pointer each: TEX0, MIPTBP1, PRIM), +0x20 Rgbf (colour scale, XYZF2's upper half), +0x3f Mime_flag, +0x40 / +0x60 the morph's or cloth's output positions / normals per group |
+| 0x9c | pMod | the model: +8 `Obj_tbl[i]` (groups, Vu_type, pGroup); a group (`@anon33`, 0x1c): Num, Tex_no, pVert (V4-32), pNorm (V3-32), pTex (V2-16), pMat (V4-8: status, three VU1 addresses), pMat_w (V4-5: three weights, the strip flag), pMime |
+| 0xa0 | pMod_tag | the model's chain |
+| 0xa4 | pFenv | the frame environment: TEXFLUSH, TEX1, FOGCOL, CLAMP, RGBAQ (A+D) |
+| 0xb4, 0xb8 | pLv, pLc | the light directions and colours (4 x 4) |
+| 0xcc | pWnmat | the joints' world matrices, as VU1 gets them (43 slots) |
+
+The frame's matrices are `Gm` (0x27dc00): `Wc` world to clip, `Ws` world to screen (then `Lc`, `Lv`, `Wv`, `Vs`).
+Md_draw_entry_clip links the objects it draws (each link's address the next drawn object's head tag) and points each
+object's head at its program (`Vu_move_type[Vu_type | clip]` 0x1f3c80; entry 20 when the program is already loaded).
+Each group is sent 48 vertices a batch straight from its arrays (`Md_tag_group_set_sub` 0x131a50); a morphing object
+(Mime_flag bit 1) or a cloth (bit 0) has its positions in the morph's or the simulation's output.
+
+## The programs
+
+VU1 memory at a batch: 0-171 the joints, 176-179 `Wc`, 180-183 `Ws`, 184-187 `Lc`, 188-191 `Lv`, 1022 Rgbf. Per vertex
+(`std`): M = (w0 M1 + w1 M2) + w2 M3 (weights / 248) or M1; p = M (x, y, z, 1), n = M (x, y, z, 0); light = max(Lv n +
+Lv3, 0); colour = min(Lc' light + Lc'3, 255), Lc' = Lc x (scale, 128), A 128; s = Ws p, q = 1 / s.w, XYZ = s q (12.4);
+STQ = (u / 16 / 255, v / 16 / 255, 1) q; ADC when the vertex starts a strip or (clipping) any of the last three is outside
+`Wc`'s volume. Every sum in the VU's order (MULA, MADDA, MADDA, MADD), so the results are its own.
+
+| Program | Differs from std | Native | In the story |
+| --- | --- | --- | --- |
+| std_cl / std_nc | | yes | everywhere |
+| 100_cl / 100_nc | one matrix a vertex | yes | everywhere |
+| 100_clz / 100_ncz | p.y clamped at 0 | yes | stage 5 (clz) |
+| 1mat_cl / 1mat_nc | one matrix for the part, folded into Wc, Ws, Lv (no Lv offset) | yes | everywhere |
+| wld_cl / wld_nc | no matrix (world positions) | yes | stage 5 (cl), cloth |
+| texmap | STQ from p + 20 n through Ws, with p's 1/w | yes | not seen |
+| bc_cl, wld_bcl | back faces culled (MAC flags) | not yet: the program runs | not seen |
+| spe | specular | not yet: the program runs | not seen |
+| shadow | the shadow volumes (shadow.c's draw_parts) | not yet: the program runs | everywhere |
+
+## Checking
+
+- `ONI_NATIVE3D_COMPARE=1`: every batch of a native program also computed from the same VU1 memory and compared with
+  what the program wrote (STQ, RGBA, XYZF2, ADC); the frame's totals and each program's runs printed.
+- `ONI_NATIVE3D=compare`: each model drawn by its program as before, its kicks recorded, and gathered natively from the
+  game's structures beside it: the two streams compared kick by kick (count, XYZ, ADC, RGBA, STQ).
+- `ONI_NATIVE3D=0`: the models by their programs (the old path); the default draws them natively.
+- `ONI_CHAIN_DUMP=1`: every chain's tags.
+
+A vertex in no drawn triangle (ADC on it and the next two: far outside the guard band, where 1/w magnifies rounding) is
+compared by its ADC alone.

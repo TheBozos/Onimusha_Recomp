@@ -111,6 +111,8 @@ namespace oni::vu1
 
     // Md_tag_trans's chain (a VIF1 source chain at tag, TTE on) run natively: VIF1's commands, the programs, the draws.
     void runChain(uint8_t *ram, uint8_t *scratchpad, uint32_t tag);
+    // A model's queued tag and its OCW (Md_draw_entry_clip): its chain then drawn natively (docs/NATIVE_3D.md).
+    void noteModel(uint32_t tag, uint32_t ocw);
     // A chain the game sends to the GIF itself (sceDmaSend on channel 2): its packets drawn as VU1's are.
     void runGifChain(uint8_t *ram, uint8_t *scratchpad, uint32_t tag);
     // A normal-mode transfer to the GIF (sceDmaSendN on channel 2): qwc quadwords from address, drawn the same way.
