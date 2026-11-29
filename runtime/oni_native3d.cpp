@@ -264,4 +264,126 @@ namespace oni::native3d
     {
         vertices(program, k, Arrays{b, k}, b.count, clip, out);
     }
+
+    // The shadows' volumes: the program "shadow" (a part a batch). Its constants: 0-3 the screen matrix S, 4-7 the clip
+    // matrix K, 8-11 clip space to the screen (C), 12 / 13 the ALPHA of a front / back face (A+D), 15 RGBAQ (A+D), 16 the
+    // clipped triangles' GIF tag (a fan). A part: its tag (a strip) and its positions, four a quad. Per vertex k:
+    // P = S p / w (12.4), its clip flags against K p; per quad, the ALPHA from its first triangle's screen winding (its
+    // cross product's z below 0: the front's). The strip's vertices 0 and 1 of each quad carry ADC; vertices 2 and 3 end
+    // a triangle each, drawn as they are when none of its vertices is outside K's volume, not at all (ADC) when all three
+    // are outside the same plane, else clipped (Sutherland-Hodgman, the planes -z, +z, -x, +x, -y, +y, in clip space; an
+    // edge keeps its start when that is inside and adds the crossing) and kicked as a fan of its own (C p' / w'),
+    // the strip's vertex then with ADC. The fans are kicked as they come, the strip after the part's last vertex.
+    void shadowPart(const uint8_t *constants, const uint8_t *part, std::vector<GsOp> &ops, uint64_t &alpha)
+    {
+        auto qword = [&](const uint8_t *base, uint32_t q, int k) { uint32_t v; std::memcpy(&v, base + 16 * q + 4 * k, 4); return v; };
+        auto matrix = [&](uint32_t q) { M4 m; std::memcpy(&m, constants + 16 * q, 64); return m; };
+        auto adWrite = [&](uint32_t q) {
+            GsOp op{GsOp::Kind::Register};
+            op.value = static_cast<uint64_t>(qword(constants, q, 0)) | static_cast<uint64_t>(qword(constants, q, 1)) << 32;
+            op.reg = qword(constants, q, 2) & 0xff;
+            return op;
+        };
+        auto tagPrim = [&](const uint8_t *base, uint32_t q) { return static_cast<uint64_t>(qword(base, q, 1) >> 15) & 0x7ff; };
+        const M4 screen = matrix(0), clipM = matrix(4), toScreen = matrix(8);
+        const GsOp rgbaq = adWrite(15), front = adWrite(12), back = adWrite(13);
+        GsOp alphaOp = front;
+        (void)alpha;
+
+        const uint32_t n = qword(part, 0, 0) & 0x7fff;
+        struct Point
+        {
+            V4 clip, screen;
+            uint32_t flags;
+        };
+        std::vector<Point> pts(n);
+        for (uint32_t k = 0; k < n; ++k)
+        {
+            V4 p;
+            std::memcpy(&p, part + 16 * (1 + k), 16);
+            const V4 s = apply(screen, p.x, p.y, p.z, 1.0f);
+            const float q = 1.0f / s.w;
+            pts[k].screen = mul(s, q);
+            pts[k].clip = apply(clipM, p.x, p.y, p.z, 1.0f);
+            pts[k].flags = clipFlags(pts[k].clip);
+        }
+        auto vertex = [&](const V4 &screenPoint, uint32_t w, bool adc) {
+            GsOp op{GsOp::Kind::Vertex};
+            op.x = static_cast<uint32_t>(ftoi(screenPoint.x, 4)) & 0xffff;
+            op.y = static_cast<uint32_t>(ftoi(screenPoint.y, 4)) & 0xffff;
+            op.z = (static_cast<uint32_t>(ftoi(screenPoint.z, 4)) >> 4) & 0xffffff;
+            op.fog = (w >> 4) & 0xff;
+            op.adc = adc;
+            return op;
+        };
+        // A triangle clipped to K's volume, kicked as a fan.
+        auto clipTriangle = [&](const V4 &a, const V4 &b, const V4 &c) {
+            std::vector<V4> poly = {a, b, c}, next;
+            static const struct { int axis; float sign; } kPlanes[] = {{2, -1}, {2, 1}, {0, -1}, {0, 1}, {1, -1}, {1, 1}};
+            auto coord = [](const V4 &v, int axis) { return axis == 0 ? v.x : axis == 1 ? v.y : v.z; };
+            for (const auto &plane : kPlanes)
+            {
+                const uint32_t bit = 1u << (2 * plane.axis + (plane.sign < 0 ? 1 : 0));
+                next.clear();
+                for (size_t i = 0; i < poly.size(); ++i)
+                {
+                    const V4 &p = poly[i], &c2 = poly[(i + 1) % poly.size()];
+                    const bool pIn = !(clipFlags(p) & bit), cIn = !(clipFlags(c2) & bit);
+                    if (pIn)
+                        next.push_back(p);
+                    if (pIn != cIn)
+                    {
+                        const float num = coord(p, plane.axis) - plane.sign * p.w;
+                        const float den = (coord(c2, plane.axis) - plane.sign * c2.w) - num;
+                        const float t = std::fabs(num / den);
+                        next.push_back(add(p, mul(add(c2, mul(p, -1.0f)), t)));
+                    }
+                }
+                poly.swap(next);
+                if (poly.empty())
+                    break;
+            }
+            GsOp prim{GsOp::Kind::Prim};
+            prim.value = tagPrim(constants, 16);
+            ops.push_back(prim);
+            for (const V4 &v : poly)
+            {
+                const V4 s = apply(toScreen, v.x, v.y, v.z, v.w);
+                const float q = 1.0f / s.w;
+                ops.push_back(rgbaq);
+                ops.push_back(alphaOp);
+                ops.push_back(vertex(mul(s, q), static_cast<uint32_t>(ftoi(s.w * q, 4)), false));
+            }
+        };
+
+        std::vector<GsOp> strip;
+        GsOp prim{GsOp::Kind::Prim};
+        prim.value = tagPrim(part, 0);
+        strip.push_back(prim);
+        for (uint32_t k = 0; k < n; ++k)
+        {
+            const uint32_t m = k % 4;
+            bool adc = m < 2;
+            if (m == 2)
+            {
+                const V4 a = add(pts[k - 1].screen, mul(pts[k - 2].screen, -1.0f));
+                const V4 b = add(pts[k].screen, mul(pts[k - 1].screen, -1.0f));
+                alphaOp = a.x * b.y - a.y * b.x < 0.0f ? front : back;
+            }
+            if (m >= 2)
+            {
+                const uint32_t f0 = pts[k - 2].flags, f1 = pts[k - 1].flags, f2 = pts[k].flags;
+                if (f0 | f1 | f2)
+                {
+                    adc = true;
+                    if (!(f0 & f1 & f2))
+                        clipTriangle(pts[k - 2].clip, pts[k - 1].clip, pts[k].clip);
+                }
+            }
+            strip.push_back(rgbaq);
+            strip.push_back(alphaOp);
+            strip.push_back(vertex(pts[k].screen, adc ? 0x8000u : 0u, adc));
+        }
+        ops.insert(ops.end(), strip.begin(), strip.end());
+    }
 } // namespace oni::native3d
