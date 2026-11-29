@@ -7,6 +7,7 @@
 #include "oni_iop.h"
 #include "oni_sound_native.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <stdexcept>
 #include <string>
@@ -1352,7 +1353,7 @@ namespace oni::drivers
                 for (uint32_t b = 0; b < 16; b += 4)
                     c.w32(fp + 0x40 + b, c.r32(record + b));
                 c.call(fn::TransrateEESE_IOPSE, {fp + 0x40, fp + 0x18});
-                if (c.r32(fp + 0x40) != 1)
+                if (c.r8(fp + 0x40) != 1) // the record's type
                     continue;
                 const uint32_t first = static_cast<uint16_t>(c.s8(fp + 0x1f) + 0x18);
                 c.w16(fp + 0x30, first);
@@ -1402,6 +1403,287 @@ namespace oni::drivers
             const uint32_t fp = iop::Frame::at(c);
             c.w32(fp + 0x34, c.r32(fp + 0x34) + 1);
             stopSERecords(c, fp);
+        }
+
+        // CpBdPlaySE(request: +0 the set, +8 the effect's number (low 16 bits) and flags, +0xc overrides): every
+        // record of the effect that starts voices (type 1; its form, TransrateEESE_IOPSE's, at fp + 0x18: +0 flags,
+        // +4 the set its bank is in, +7 first slot, +8 priority, +9 pan, +0xa level, +0xb note, +0xd voices - 1)
+        // takes the slots it asks for (or a free one, flag 0x10) unless they play something of higher priority, reads
+        // its bank's tone (GetDataFromHD) and starts each voice: wave, pitch (the tone's note at 48 kHz scaled to its
+        // rate), envelope, level and pan, effect mixing, priority. Request flags (with 0x20000000): 0x10000 pan,
+        // 0x20000 pan offset, 0x40000 level (cubed), 0x80000/0x100000 level offsets, 0x200000 note, 0x400000 note
+        // offset, 0x800000 slot, 0x1000000 slot offset (each from +0xc's bytes); 0x40000000 the tone printed;
+        // 0x80000000 the slots keyed off before (100 us) and on after (100 us), the function sleeping in DelayThread
+        // there in the compiled frame below. -1 no such set, -2 the record is marked off, -3 no free slot.
+        constexpr iop::Frame kPlaySE{0xa8, 0x10};
+        constexpr uint32_t kPlaySEKeyedOff = 0x610c0, kPlaySEKeyedOn = 0x621e0; // after each DelayThread
+        enum class PlayStep { voices, sleeping, done };
+        uint32_t seVoiceMask(Call &c, uint32_t fp)
+        {
+            uint32_t mask = 0;
+            const int32_t voices = c.s8(fp + 0x25) + 1;
+            for (int32_t v = 0; v < voices; ++v)
+            {
+                c.w32(fp + 0x60, v);
+                mask |= 1u << ((c.call(fn::CpGetVoiceNoFromVoice, {c.r16(fp + 0x30)}) & 0xffff) + v);
+                c.w32(fp + 0x64, mask);
+            }
+            c.w32(fp + 0x60, std::max(voices, 0));
+            return mask;
+        }
+        // A record's slots chosen and its tone read, up to the key off.
+        PlayStep playSESlots(Call &c, uint32_t fp)
+        {
+            const uint32_t request = c.r32(fp + 0xa8);
+            auto flag = [&](uint32_t bit) { return (c.r32(request + 8) & 0x20000000) && (c.r32(request + 8) & bit); };
+            if (!(c.r8(fp + 0x1c) < 0x20))
+                return c.w32(fp + 0x14, 0xffffffffu), PlayStep::done;
+            if (c.r32(fp + 0x18) & 0x20)
+                return c.w32(fp + 0x14, 0xfffffffeu), PlayStep::done;
+            if (flag(0x800000))
+                c.w16(fp + 0x30, ((c.r32(request + 0xc) >> 24) & 0xff) + 0x18);
+            else
+            {
+                if ((c.r32(fp + 0x18) & 0x10) == 0)
+                    c.w16(fp + 0x30, c.s8(fp + 0x1f) + 0x18);
+                else
+                {
+                    c.w16(fp + 0x30, c.call(fn::CpSearchFreeSlot, {c.r16(gSESlot + 0x480)}));
+                    if (c.s16(fp + 0x30) == -1)
+                        return c.w32(fp + 0x14, 0xfffffffdu), PlayStep::done;
+                }
+                if (flag(0x1000000))
+                {
+                    c.w16(fp + 0x30, c.r16(fp + 0x30) + static_cast<int8_t>(c.r32(request + 0xc) >> 24));
+                    if (c.s16(fp + 0x30) >= 0x30)
+                        c.w16(fp + 0x30, 0x2f);
+                    else if (c.s16(fp + 0x30) < 0)
+                        c.w16(fp + 0x30, 0);
+                }
+            }
+            const int32_t priority = c.s8(fp + 0x20), playing = c.s8(gSESlot + 24 * c.s16(fp + 0x30));
+            if (priority < playing || (priority == playing && !(c.r32(fp + 0x18) & 1)))
+                return PlayStep::done;
+            const uint32_t set = gJamTB + 0xb0u * c.r8(fp + 0x1c);
+            c.w32(fp + 0x34, c.r32(set + 0x80));
+            c.w32(fp + 0x38, c.r32(set + 0x88));
+            c.call(fn::GetDataFromHD, {fp + 0x18, gDataFromHD, c.r32(fp + 0x34), c.r32(fp + 0x38)});
+            if (c.r32(request + 8) & 0x40000000)
+                c.call(fn::PrintDataFromHD, {gDataFromHD});
+            if (c.r32(request + 8) & 0x80000000)
+            {
+                c.w32(fp + 0x64, 0);
+                c.call(fn::CpSetSWVoiceKeyOff, {0x8001, seVoiceMask(c, fp)});
+                uint32_t ignored;
+                if (!iop::wait(c, DelayThread, {100}, kPlaySEKeyedOff, ignored))
+                    return PlayStep::sleeping;
+            }
+            return PlayStep::voices;
+        }
+        // A record's voices started, then the key on. False: sleeping.
+        bool playSEVoices(Call &c, uint32_t fp)
+        {
+            const uint32_t request = c.r32(fp + 0xa8);
+            auto flag = [&](uint32_t bit) { return (c.r32(request + 8) & 0x20000000) && (c.r32(request + 8) & bit); };
+            auto overrides = [&] { return c.r32(request + 0xc); };
+            auto div170 = [](uint32_t x) { return static_cast<uint32_t>((uint64_t{x} * 0xc0c0c0c1u) >> 32) >> 7; };
+            auto div255 = [](uint32_t x) { return static_cast<uint32_t>((uint64_t{x} * 0x80808081u) >> 32) >> 7; };
+            constexpr uint32_t tone = gDataFromHD;
+            for (int32_t v = 0;; ++v)
+            {
+                c.w32(fp + 0x60, v);
+                if (!(v < c.s8(fp + 0x25) + 1))
+                    break;
+                c.w32(fp + 0x74, 0);
+                const uint32_t s = gSESlot + 24 * (c.s16(fp + 0x30) + v); // the slot's state
+                const uint32_t h = gDataFromHD + 0x48 + 20 * v;             // the voice's part of the tone
+                auto slotNo = [&] { return (c.r16(fp + 0x30) + v) & 0xffff; };
+                c.w32(s + 0x10, c.r32(h + 0xc));
+                c.call(fn::CpSetADRWaveStart, {slotNo(), c.r32(s + 0x10)});
+
+                int32_t pan;
+                if (c.r32(fp + 0x18) & 2)
+                    pan = c.s8(fp + 0x21);
+                else if (flag(0x10000))
+                    pan = overrides() & 0x7f;
+                else
+                {
+                    pan = (c.s8(tone + 0xf) + c.s8(tone + 0x18) + c.s8(h + 2)) / 3;
+                    if (flag(0x20000))
+                    {
+                        pan += overrides() & 0x7f;
+                        pan = !(pan < 0x80) ? 0x7f : pan < 0 ? 0 : pan;
+                    }
+                }
+                c.w32(fp + 0x7c, pan);
+
+                uint32_t note;
+                if (flag(0x200000))
+                    note = (overrides() >> 16) & 0x7f;
+                else
+                {
+                    note = (c.r8(h) + c.s8(tone + 0x19) + c.s8(tone + 0x10)) & 0xffff;
+                    note = (note + c.s8(fp + 0x23)) & 0xffff;
+                    if (flag(0x400000))
+                    {
+                        note = (note + static_cast<int8_t>(overrides() >> 16)) & 0xffff;
+                        if (!(note < 0x80))
+                            note = 0x7f;
+                    }
+                }
+                c.w16(fp + 0x78, note);
+                c.w32(fp + 0x74, c.s8(tone + 0x10) + c.s8(tone + 0x1a) + c.s8(h + 1));
+                c.w16(s + 8, c.call(sceSdNote2Pitch, {c.r8(h), 0, note, 0}));
+                const int32_t scaled = static_cast<int32_t>(uint32_t{c.r16(s + 8)} * c.r16(h + 0x10));
+                const int32_t high = static_cast<int32_t>((int64_t{scaled} * 0x57619f1) >> 32);
+                c.w16(fp + 0x82, static_cast<uint32_t>((high >> 10) - (scaled >> 31))); // / 48000
+                c.w16(s + 8, c.r16(fp + 0x82));
+                c.call(sceSdSetParam, {(c.call(fn::CpSlot2Voice, {slotNo(), uint32_t(v)}) | 0x200) & 0xffff, c.r16(s + 8)});
+                c.w16(s + 0xa, c.r16(h + 4));
+                c.call(sceSdSetParam, {(c.call(fn::CpSlot2Voice, {slotNo(), uint32_t(v)}) | 0x300) & 0xffff, c.r16(s + 0xa)});
+                c.w16(s + 0xc, c.r16(h + 6));
+                c.call(sceSdSetParam, {(c.call(fn::CpSlot2Voice, {slotNo(), uint32_t(v)}) | 0x400) & 0xffff, c.r16(s + 0xc)});
+
+                // The record's level (+0xa, signed) spread over the tone's three levels, each kept within 0..0x80.
+                int32_t levels[3] = {c.r8(tone + 0xe), c.r8(tone + 0x17), c.r8(h + 3)};
+                int8_t give = c.s8(fp + 0x22);
+                for (int32_t &level : levels)
+                {
+                    if (give == 0)
+                        break;
+                    if (give > 0)
+                    {
+                        if (give + level < 0x81)
+                            level += give, give = 0;
+                        else
+                            give = static_cast<int8_t>(give + (level - 0x80)), level = 0x80;
+                    }
+                    else
+                    {
+                        if (give + level >= 0)
+                            level += give, give = 0;
+                        else
+                            give = static_cast<int8_t>(give + level), level = 0;
+                    }
+                }
+                c.w8(fp + 0x84, give);
+                c.w32(fp + 0x88, levels[0]);
+                c.w32(fp + 0x8c, levels[1]);
+                c.w32(fp + 0x90, levels[2]);
+                const uint32_t product = uint32_t(levels[0]) * uint32_t(levels[1]) * uint32_t(levels[2]);
+                uint32_t level;
+                if (flag(0x40000))
+                {
+                    const uint32_t q = (overrides() >> 8) & 0x7f;
+                    level = div170(q * q * q);
+                }
+                else if (flag(0x80000))
+                {
+                    level = div170(product) + (static_cast<int32_t>(static_cast<int8_t>(overrides() >> 8)) << 5);
+                    if (!(level < 0x4000))
+                        level = 0x3fff;
+                }
+                else if (flag(0x100000))
+                {
+                    level = div170(product) << 8;
+                    level = (level + div255(level) * static_cast<uint32_t>(static_cast<int8_t>(overrides() >> 8))) >> 8;
+                    if (!(level < 0x4000))
+                        level = 0x3fff;
+                }
+                else
+                    level = div170(product);
+                level = (div255(level << 8) * c.r32(gSEMasterVol)) >> 8;
+
+                if (c.r32(gOutputMode) == 0)
+                    c.w32(fp + 0x7c, pan = 0x40);
+                uint32_t left = level, right = level;
+                if (pan >= 0 && pan < 0x40)
+                    right = (level * uint32_t(pan)) >> 7;
+                else if (pan >= 0x41 && pan < 0x80)
+                    left = (uint32_t(0x7f - pan) * level) >> 7;
+                c.w32(fp + 0x6c, left);
+                c.w32(fp + 0x70, right);
+                c.w32(s + 4, (left << 16) | (right & 0x3fff));
+                c.call(fn::CpSetVPSlotVolume, {slotNo(), left & 0xffff, right & 0xffff, 0});
+                const uint32_t m = c.r8(h + 8);
+                const uint32_t mixing = ((m & 1) << 12) | ((m & 2) << 7) | ((m & 4) << 2) | ((m >> 3) & 1);
+                c.w16(fp + 0x80, mixing);
+                c.call(fn::CpSetSWVoiceMixing, {slotNo(), mixing});
+                c.w8(s, c.r8(fp + 0x20));
+            }
+            if (c.r32(request + 8) & 0x80000000)
+            {
+                c.w32(fp + 0x64, 0);
+                c.call(fn::CpSetSWVoiceKeyOn, {0x8001, seVoiceMask(c, fp)});
+                uint32_t ignored;
+                if (!iop::wait(c, DelayThread, {100}, kPlaySEKeyedOn, ignored))
+                    return false;
+            }
+            return true;
+        }
+        // From the record v3c (+0x3c) of v5c (+0x5c), the effect starting at v58 (+0x58) in the SDT at +0x40.
+        void playSERecords(Call &c, uint32_t fp)
+        {
+            for (;; c.w32(fp + 0x3c, c.r32(fp + 0x3c) + 1))
+            {
+                const int32_t k = c.s32(fp + 0x3c);
+                if (!(k < c.s32(fp + 0x5c)))
+                    break;
+                const uint32_t record = ((c.r32(fp + 0x58) + k) << 4) + c.r32(fp + 0x40);
+                for (uint32_t b = 0; b < 16; b += 4)
+                    c.w32(fp + 0x48 + b, c.r32(record + b));
+                c.call(fn::TransrateEESE_IOPSE, {fp + 0x48, fp + 0x18});
+                c.w32(fp + 0x60, std::max(c.s8(fp + 0x25) + 1, 0));
+                if (c.r8(fp + 0x48) != 1) // the record's type
+                    continue;
+                const PlayStep step = playSESlots(c, fp);
+                if (step == PlayStep::sleeping)
+                    return;
+                if (step == PlayStep::done)
+                    break;
+                if (!playSEVoices(c, fp))
+                    return;
+            }
+            kPlaySE.leave(c, c.r32(fp + 0x14));
+        }
+        void CpBdPlaySE(Call &c)
+        {
+            const uint32_t fp = kPlaySE.enter(c, kGp, 1);
+            c.w32(fp + 0x14, 0);
+            c.w32(fp + 0x34, 0);
+            c.w32(fp + 0x38, 0);
+            const uint32_t request = c.r32(fp + 0xa8);
+            const uint32_t sdt = c.r32(jamEntry(c, request) + 0x90);
+            c.w32(fp + 0x40, sdt);
+            uint32_t at = 0;
+            auto flags = [&](uint32_t index) {
+                c.call(fn::TransrateEESE_IOPSE, {(index << 4) + sdt, fp + 0x18});
+                return c.r32(fp + 0x18);
+            };
+            for (uint32_t effect = 0; effect < (c.r32(request + 8) & 0xffff); ++effect) // skip the effects before it
+                while (flags(at++) & 4)
+                    ;
+            c.w32(fp + 0x58, at);
+            uint32_t records = 1;
+            while (flags(at + records - 1) & 4)
+                ++records;
+            c.w32(fp + 0x5c, records);
+            c.w32(fp + 0x3c, 0);
+            playSERecords(c, fp);
+        }
+        void CpBdPlaySEKeyedOff(Call &c)
+        {
+            const uint32_t fp = iop::Frame::at(c);
+            if (!playSEVoices(c, fp))
+                return;
+            c.w32(fp + 0x3c, c.r32(fp + 0x3c) + 1);
+            playSERecords(c, fp);
+        }
+        void CpBdPlaySEKeyedOn(Call &c)
+        {
+            const uint32_t fp = iop::Frame::at(c);
+            c.w32(fp + 0x3c, c.r32(fp + 0x3c) + 1);
+            playSERecords(c, fp);
         }
 
         // CpCall_EESndDriver(command, data): a 0x1xxxx command sent to the EE's sound driver (its 32 bytes of data,
@@ -1532,6 +1814,9 @@ namespace oni::drivers
         iop::bind(host, 0x60870, CpSqCulcTempo);
         iop::bind(host, 0x60900, CpSDTSetMasterVolume);
         iop::bind(host, 0x60968, CpBdSetDinamicAllocVoice);
+        iop::bind(host, 0x609d4, CpBdPlaySE);
+        iop::bind(host, 0x610c0, CpBdPlaySEKeyedOff);
+        iop::bind(host, 0x621e0, CpBdPlaySEKeyedOn);
         iop::bind(host, 0x62240, CpBdStopSE);
         iop::bind(host, 0x625a8, CpBdStopSEResume);
         iop::bind(host, 0x62604, CpCall_EESndDriver);
