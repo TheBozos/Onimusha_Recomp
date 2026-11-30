@@ -1,5 +1,4 @@
 """Player-facing migration and timing regression checks; no game data required."""
-import configparser
 import contextlib
 import json
 import os
@@ -228,11 +227,17 @@ class ReleaseTests(unittest.TestCase):
             self.assertFalse((Path(folder) / oni_build.SOURCE_TIMES).exists())
 
 
-    def test_only_native_engine_is_a_submodule(self):
-        config = configparser.ConfigParser()
-        config.read(ROOT / '.gitmodules')
-        self.assertEqual(config.sections(), ['submodule "BozoEngine"'])
-        self.assertEqual(config[config.sections()[0]]['path'], 'BozoEngine')
+    def test_engine_is_a_pinned_release(self):
+        # BozoEngine comes from its releases (cmake/bozo_engine.json, fetched by cmake/bozo_engine_fetch.cmake), no
+        # longer from a submodule.
+        self.assertFalse((ROOT / '.gitmodules').exists())
+        pin = json.loads((ROOT / 'cmake/bozo_engine.json').read_text(encoding='utf-8'))
+        self.assertRegex(pin['version'], r'^[0-9]+\.[0-9]+\.[0-9]+$')
+        self.assertRegex(pin['sha256'], r'^[0-9a-f]{64}$')
+        fetch = (ROOT / 'cmake/bozo_engine_fetch.cmake').read_text(encoding='utf-8')
+        self.assertIn('EXPECTED_HASH SHA256=${bozo_engine_sha256}', fetch)
+        self.assertIn('TLS_VERIFY ON', fetch)
+        self.assertIn('/BozoEngine/', (ROOT / '.gitignore').read_text(encoding='utf-8').splitlines())
 
 
     def test_release_rejects_game_executables(self):

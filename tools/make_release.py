@@ -9,10 +9,11 @@ redistributes.
   python tools/make_release.py --out D:/oni_release --publish --dry-run       (the version from the commit's tag)
 
 What it does, from <commit> (default HEAD; only committed files count, the working tree is never read):
-  export     git archive of the commit and of the BozoEngine submodule at the commit it records (without its
-             reference/ records, which the build never reads) -> source\\ (no .git, no build/, nothing generated);
-             source\\release.ini stamps the version and both commits. The tree is audited: no ELF, IRX, disc image,
-             pack, generated code or disc file name may be in it.
+  export     git archive of the commit -> source\\ (no .git, no build/, nothing generated), and the BozoEngine
+             release its cmake/bozo_engine.json pins -> source\\BozoEngine (cmake/bozo_engine_fetch.cmake: the
+             release's archive, SHA-256 checked, with its .release stamp); source\\release.ini stamps the version,
+             the commit and the engine's version. The tree is audited: no ELF, IRX, disc image, pack, generated code
+             or disc file name may be in it.
   kit        the build kit (--kit <dir>: an existing one, hard-linked into the release; else assembled by
              tools/make_build_kit.py, which needs MSYS2 and the network): a BozoEngine kit (kit_version 2: SDL3 and
              ImGui sources, no prebuilt recompilers). The pins of FFmpeg, Python, the library archives and the MSYS2
@@ -61,9 +62,7 @@ import zipfile
 ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 REPO = 'TheBozos/Onimusha_Recomp'
 ENGINE_REPO = 'TheBozos/BozoEngine'
-ENGINE_DIR = 'BozoEngine'  # the submodule
-# What BozoEngine's export leaves out (its reference records: hashes of recorded runs, never read by the build).
-ENGINE_SKIP = ('reference',)
+ENGINE_DIR = 'BozoEngine'  # the release cmake/bozo_engine.json pins
 NAME = 'Onimusha_Recomp'
 # Canonical player archive and installation folder, matching the TMB launcher workflow.
 FLAVOR = 'bozo'
@@ -386,7 +385,7 @@ class Release:
         self.zip = os.path.join(self.out, self.name + '.zip')
         self.sources_zip = os.path.join(self.out, self.name + '-sources.zip')
         self.commit_date = int(git('show', '-s', '--format=%ct', self.commit))
-        self.engine_commit = None
+        self.engine_version = None
         self.manifest = None
         self.msys_sources = []  # (package base, version, licence, url, file, sha256)
 
@@ -407,21 +406,18 @@ class Release:
         rmtree(self.stage)
         os.makedirs(self.source)
         extract_tar_stream([find_git(), 'archive', '--format=tar', self.commit], self.source, ROOT)
-        entry = git('ls-tree', self.commit, ENGINE_DIR).split()
-        if len(entry) < 3 or entry[0] != '160000':
-            raise ReleaseError('%s is not a submodule at %s' % (ENGINE_DIR, self.commit))
-        self.engine_commit = entry[2]
-        engine_repo = os.path.join(ROOT, ENGINE_DIR)
-        try:
-            git('cat-file', '-e', self.engine_commit + '^{commit}', cwd=engine_repo)
-        except ReleaseError:
-            raise ReleaseError('the submodule does not have %s: git submodule update --init %s'
-                               % (self.engine_commit, ENGINE_DIR))
-        engine_dst = os.path.join(self.source, ENGINE_DIR)
-        os.makedirs(engine_dst, exist_ok=True)
-        extract_tar_stream([find_git(), 'archive', '--format=tar', self.engine_commit], engine_dst, engine_repo)
-        for skip in ENGINE_SKIP:
-            rmtree(os.path.join(engine_dst, skip))
+        with open(os.path.join(self.source, 'cmake', 'bozo_engine.json'), encoding='utf-8') as f:
+            self.engine_version = json.load(f)['version']
+        cmake = shutil.which('cmake')
+        if not cmake and os.path.isfile(os.path.join(self.args.msys, 'ucrt64', 'bin', 'cmake.exe')):
+            cmake = os.path.join(self.args.msys, 'ucrt64', 'bin', 'cmake.exe')
+        if not cmake:
+            raise ReleaseError('no cmake on PATH: it fetches the BozoEngine release (cmake/bozo_engine_fetch.cmake)')
+        os.makedirs(self.downloads, exist_ok=True)
+        run([cmake, '-DBOZO_ENGINE_DOWNLOADS=' + self.downloads, '-P',
+             os.path.join(self.source, 'cmake', 'bozo_engine_fetch.cmake')])
+        if not os.path.isfile(os.path.join(self.source, ENGINE_DIR, '.release')):
+            raise ReleaseError('BozoEngine %s was not fetched into source/%s' % (self.engine_version, ENGINE_DIR))
         # The list of the source's files: oni_build removes the ones a newer release unzipped over this one no longer
         # has (CMake globs runtime/*.cpp: a deleted file left behind would still be compiled).
         files = sorted(os.path.relpath(os.path.join(d, n), self.source).replace('\\', '/')
@@ -430,14 +426,14 @@ class Release:
         write_text(os.path.join(self.source, 'release_files.txt'), '\n'.join(sorted(set(files))) + '\n')
         write_text(os.path.join(self.source, 'release.ini'),
                    '# The Onimusha_Recomp release this folder is (tools/make_release.py writes this file).\n'
-                   'version = %s\ncommit = %s\nengine = BozoEngine\nengine_commit = %s\ndate = %s\n'
-                   % (self.version, self.commit, self.engine_commit,
+                   'version = %s\ncommit = %s\nengine = BozoEngine\nengine_version = %s\ndate = %s\n'
+                   % (self.version, self.commit, self.engine_version,
                       time.strftime('%Y-%m-%d', time.gmtime(self.commit_date))))
         problems = audit_tree(self.source, rel_prefix='source/')
         if problems:
             raise ReleaseError('the source export holds what looks like game data:\n  ' + '\n  '.join(problems[:20]))
         n = sum(len(f) for _d, _s, f in os.walk(self.source))
-        log('  source: %s + BozoEngine %s, %d files, %.1f MB, audited' % (self.commit[:12], self.engine_commit[:12], n,
+        log('  source: %s + BozoEngine %s, %d files, %.1f MB, audited' % (self.commit[:12], self.engine_version, n,
                                                                          dir_size(self.source) / 1e6))
 
     # -- the kit
@@ -651,7 +647,7 @@ class Release:
             'Onimusha_Recomp (source\\, this release\'s code; MIT, LICENSES\\Onimusha_Recomp)',
             '  https://github.com/%s/tree/%s' % (REPO, self.commit),
             'BozoEngine, the recompiler and runtime the game is built on (source\\BozoEngine; MIT, LICENSES\\BozoEngine)',
-            '  https://github.com/%s/tree/%s' % (ENGINE_REPO, self.engine_commit),
+            '  https://github.com/%s/releases/tag/v%s' % (ENGINE_REPO, self.engine_version),
             '  The whole source is in source\\ already, the launcher\'s too (source\\launcher).',
             '',
             'The build kit (kit\\) redistributes these programs and libraries unmodified. Their corresponding source:',
@@ -852,7 +848,7 @@ class Release:
             'launcher offers future updates and rebuilds.',
             '',
             '## Build information', '',
-            '- Code: %s (`%s`), BozoEngine `%s`' % (REPO, self.commit, self.engine_commit),
+            '- Code: %s (`%s`), BozoEngine %s' % (REPO, self.commit, self.engine_version),
             '- Build kit: GCC %s, CMake %s, Ninja %s (MSYS2 UCRT64), FFmpeg %s (LGPL, static), Python %s'
             % (self.pkg_version('gcc'), self.pkg_version('cmake'), self.pkg_version('ninja'),
                self.manifest['ffmpeg']['version'], self.manifest['python']['version']),

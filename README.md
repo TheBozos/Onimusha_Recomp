@@ -426,8 +426,13 @@ disc files (game/) ──► tools/oni_prepare.py ──► resident ELF + 98 ov
 - The build generates everything automatically and links `onimusha` (window) and `oni-headless`. Game-derived output
   stays in the ignored build directory.
 
-[BozoEngine](https://github.com/TheBozos/BozoEngine) is the sole engine submodule. Game-specific addresses, formats,
-hook choices and module layouts stay in Onimusha_Recomp; engine changes must be generic and reusable by other ports.
+[BozoEngine](https://github.com/TheBozos/BozoEngine) is the engine. Onimusha builds on one of its releases, pinned by
+version and SHA-256 in `cmake/bozo_engine.json` and fetched into `BozoEngine/` when configuring
+(`cmake/bozo_engine_fetch.cmake`; a release's `source\BozoEngine` comes with it, so a player's build stays offline).
+Game-specific addresses, formats, hook choices and module layouts stay in Onimusha_Recomp; engine changes must be
+generic and reusable by other ports, and reach Onimusha in a BozoEngine release: an engine bump changes the version and
+SHA-256 in `cmake/bozo_engine.json`. To build on engine work not released yet, point `BOZO_ENGINE_DIR` (or
+`tools/oni_build.py --engine`, or the launcher's `LAUNCHER_BOZO_DIR`) at a local BozoEngine checkout.
 
 ## Requirements
 
@@ -440,11 +445,11 @@ hook choices and module layouts stay in Onimusha_Recomp; engine changes must be 
 ## Build and run
 
 ```bash
-git clone --recursive https://github.com/TheBozos/Onimusha_Recomp.git
+git clone https://github.com/TheBozos/Onimusha_Recomp.git
 cd Onimusha_Recomp
 scripts/extract_iso.sh "Onimusha - Warlords (USA).iso"   # into game/
 scripts/build_ffmpeg.sh                                   # a static FFmpeg with the IPU and MPEG-2 decoders (~1 min)
-scripts/build_runtime.sh                                  # build/bozo/onimusha.exe and oni-headless.exe
+scripts/build_runtime.sh                                  # build/bozo/onimusha.exe and oni-headless.exe (fetches the engine)
 scripts/run.sh --frames 600 --profile-io                  # the headless runner
 ```
 
@@ -509,7 +514,8 @@ scripts/bench_run.sh --alone 30 "full rebuild" scripts/build_runtime.sh
 
 | Path | Contents |
 |---|---|
-| `BozoEngine/` | Sole engine submodule: native recompiler and runtime |
+| `BozoEngine/` | The native recompiler and runtime (MIT): the release `cmake/bozo_engine.json` pins, fetched, not committed |
+| `cmake/` | The engine pin and its fetch (`bozo_engine.json`, `bozo_engine_fetch.cmake`) |
 | `runtime/` | Onimusha's adapters: the frame boundary, native sites, sound modules, the window's icon (`app/`) |
 | `scripts/` | Extraction, builds, runs and the bench lock |
 | `tools/` | Offline preparation (resident and overlay images, module registration, sound modules) and analysis helpers |
