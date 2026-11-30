@@ -1,6 +1,6 @@
 # Release checklist
 
-1. Confirm `VERSION`, `CHANGELOG.md`, launcher version and intended `v` tag agree. Keep the qualified engine pin.
+1. Confirm `VERSION`, `CHANGELOG.md`, launcher version and intended `v` tag agree. `cmake/bozo_engine.json` pins a published BozoEngine release (version and SHA-256).
 2. Run native regression suites and `python -I tests/test_release_tools.py`. Keep logs outside tracked source.
 3. Build through the shared bench lock. Run `tools/make_release.py --version VERSION --kit KIT --out OUT --with-sources`.
    This exports committed source and builds the static launcher with the pinned offline kit.

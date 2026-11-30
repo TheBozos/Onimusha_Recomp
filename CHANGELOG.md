@@ -4,6 +4,9 @@ All notable changes for players. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Changed
+- **BozoEngine comes from its releases instead of a git submodule.** `cmake/bozo_engine.json` pins a release by version and SHA-256 (0.7.0), and configuring fetches it into `BozoEngine/` (`cmake/bozo_engine_fetch.cmake`, the scheme TMB_Recomp and SoulCaliburIII_Recomp use). A player's release still ships the engine's source in `source\BozoEngine` and builds offline; `release.ini` now stamps `engine_version`. To work on the engine and Onimusha together, point `BOZO_ENGINE_DIR` (or `oni_build.py --engine`) at a BozoEngine checkout.
+
 ## [0.3.1] - 2026-11-30
 
 ### Fixed

@@ -62,12 +62,14 @@ jobs:
           fi
           echo "WORK=$(cygpath -m "$RUNNER_TEMP")/oni" >> "$GITHUB_ENV"
 
-      - name: Check out the tag or the branch (and the BozoEngine submodule at its recorded commit)
+      - name: Check out the tag or the branch
         uses: actions/checkout@v4
         with:
           ref: ${{ env.TAG != '' && format('refs/tags/{0}', env.TAG) || '' }}
-          submodules: true
           persist-credentials: false
+
+      - name: The BozoEngine release cmake/bozo_engine.json pins (SHA-256 checked; the kit reads its library pins)
+        run: cmake -P cmake/bozo_engine_fetch.cmake
 
       - name: Python
         uses: actions/setup-python@v5
