@@ -1,5 +1,8 @@
 """Player-facing migration and timing regression checks; no game data required."""
 import configparser
+import contextlib
+import json
+import os
 import sys
 import tempfile
 import io
@@ -127,6 +130,102 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual((external / 'keep.txt').read_bytes(), b'outside source')
             self.assertFalse((root / 'PS2Recomp').exists())
             self.assertTrue((root / 'tools/linked').exists())
+
+
+    @staticmethod
+    def release_source(folder, files):
+        """A release's source folder: the files, dated as an unzip of the release zip dates them, and its listing."""
+        root = Path(folder) / 'source'
+        for name, data in files.items():
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_bytes(data)
+        (root / 'release_files.txt').write_text(''.join(n + '\n' for n in sorted(files)) + 'release_files.txt\n',
+                                                encoding='utf-8')
+        return root
+
+    @staticmethod
+    def date(root, ns):
+        for p in root.rglob('*'):
+            if p.is_file():
+                os.utime(p, ns=(ns, ns))
+
+    def settle(self, root, out, now, kit=None):
+        with patch.object(oni_build, 'ROOT', str(root)), contextlib.redirect_stdout(io.StringIO()):
+            oni_build.settle_source_times(str(out), kit, now_ns=now)
+
+    def test_source_dated_in_the_future_is_dated_now(self):
+        # Issue 60: the zip's commit time, read as local time west of UTC, is hours ahead; ninja then never settles.
+        now = 1_800_000_000 * 10**9
+        with tempfile.TemporaryDirectory() as folder:
+            root = self.release_source(folder, {'CMakeLists.txt': b'project', 'runtime/a.cpp': b'a'})
+            kit = Path(folder) / 'kit'
+            (kit / 'deps/sdl3-src').mkdir(parents=True)
+            (kit / 'deps/sdl3-src/CMakeLists.txt').write_bytes(b'sdl')
+            module = kit / 'ucrt64/share/cmake/Modules/FindPython.cmake'  # build.ninja's input too
+            module.parent.mkdir(parents=True)
+            module.write_bytes(b'module')
+            self.date(root, now + 3 * 3600 * 10**9)
+            self.date(kit, now + 3 * 3600 * 10**9)
+            out = Path(folder) / 'build'
+            out.mkdir()
+            self.settle(root, out, now, str(kit))
+            for p in (root / 'CMakeLists.txt', root / 'runtime/a.cpp', kit / 'deps/sdl3-src/CMakeLists.txt', module):
+                self.assertEqual(p.stat().st_mtime_ns, now)
+            record = json.loads((out / oni_build.SOURCE_TIMES).read_text(encoding='utf-8'))
+            self.assertIn('source/runtime/a.cpp', record)
+            self.assertIn('deps/sdl3-src/CMakeLists.txt', record)
+
+    def test_first_build_keeps_past_times(self):
+        now = 1_800_000_000 * 10**9
+        with tempfile.TemporaryDirectory() as folder:
+            root = self.release_source(folder, {'runtime/a.cpp': b'a'})
+            self.date(root, now - 10**12)
+            out = Path(folder) / 'build'
+            out.mkdir()
+            self.settle(root, out, now)
+            self.assertEqual((root / 'runtime/a.cpp').stat().st_mtime_ns, now - 10**12)
+
+    def test_update_dates_changed_files_now_and_restores_unchanged_ones(self):
+        # An update unzipped over a game built after the update's commit: its files are older than the build's.
+        built, commit, now = 1_800_000_000 * 10**9, 1_799_990_000 * 10**9, 1_800_100_000 * 10**9
+        with tempfile.TemporaryDirectory() as folder:
+            root = self.release_source(folder, {'runtime/same.cpp': b'same', 'runtime/fixed.cpp': b'old'})
+            self.date(root, built - 10**12)
+            out = Path(folder) / 'build'
+            out.mkdir()
+            self.settle(root, out, built)
+            (root / 'runtime/fixed.cpp').write_bytes(b'new')
+            (root / 'runtime/added.cpp').write_bytes(b'added')
+            with open(root / 'release_files.txt', 'a', encoding='utf-8') as f:
+                f.write('runtime/added.cpp\n')
+            self.date(root, commit)
+            self.settle(root, out, now)
+            self.assertEqual((root / 'runtime/same.cpp').stat().st_mtime_ns, built - 10**12)
+            self.assertEqual((root / 'runtime/fixed.cpp').stat().st_mtime_ns, now)
+            self.assertEqual((root / 'runtime/added.cpp').stat().st_mtime_ns, now)
+
+    def test_update_without_a_record_over_a_build_rebuilds_everything(self):
+        # 0.3.0 and earlier wrote no record: an update over their build cannot tell what changed.
+        commit, now = 1_799_990_000 * 10**9, 1_800_100_000 * 10**9
+        with tempfile.TemporaryDirectory() as folder:
+            root = self.release_source(folder, {'runtime/a.cpp': b'a'})
+            self.date(root, commit)
+            out = Path(folder) / 'build'
+            (out / 'build').mkdir(parents=True)
+            (out / 'build/build.ninja').write_bytes(b'')
+            self.settle(root, out, now)
+            self.assertEqual((root / 'runtime/a.cpp').stat().st_mtime_ns, now)
+
+    def test_checkout_is_left_alone(self):
+        now = 1_800_000_000 * 10**9
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / 'source'
+            root.mkdir()
+            (root / 'CMakeLists.txt').write_bytes(b'project')
+            os.utime(root / 'CMakeLists.txt', ns=(now + 10**12, now + 10**12))
+            self.settle(root, Path(folder), now)
+            self.assertEqual((root / 'CMakeLists.txt').stat().st_mtime_ns, now + 10**12)
+            self.assertFalse((Path(folder) / oni_build.SOURCE_TIMES).exists())
 
 
     def test_only_native_engine_is_a_submodule(self):
