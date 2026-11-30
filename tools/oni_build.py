@@ -819,6 +819,7 @@ def main():
     os.makedirs(os.path.abspath(args.out), exist_ok=True)
     if not os.environ.get(ALIAS_ENV):
         remove_stale_sources()
+        settle_source_times(os.path.abspath(args.out), find_kit(args))
     if needs_ascii_aliases(args):
         sys.exit(run_through_aliases(args))
     sys.exit(Build(args).main())
@@ -870,6 +871,91 @@ def remove_stale_sources():
                 os.rmdir(dirpath)
     if removed:
         emit('INFO', 'update', '%d files of an earlier release removed from %s' % (removed, ROOT))
+
+
+SOURCE_TIMES = 'source_times.json'
+
+
+def settle_source_times(out, kit, now_ns=None):
+    """A release zip dates every file at its commit's time (tools/make_release.py), which an unzip takes as local
+    time. Two failures follow for ninja, which only compares times:
+      - dated in the future (unzipped west of UTC within hours of the commit): build.ninja, regenerated, stays older
+        than CMakeLists.txt forever ("manifest 'build.ninja' still dirty after 100 tries");
+      - dated before the player's last build (an update unzipped over a game built after the commit): a changed file
+        looks older than its object and is not compiled again.
+    So the release's source files (release_files.txt) and the kit's FetchContent sources (deps/) are re-dated here,
+    from <out>/source_times.json (each file's size, time and SHA-1 as the last run left them): a file whose content changed,
+    or new to this release, is dated now; one unchanged gets its time back; nothing stays in the future. Without that
+    record and with a build folder from before, every file is dated now: everything is built again, once. The rest of
+    the kit (the toolchain: CMake's own modules are build.ninja's inputs too, the compiler's headers every object's)
+    only comes back from the future. A git checkout (no release_files.txt) is left alone: git dates the files it
+    writes now."""
+    listing = os.path.join(ROOT, 'release_files.txt')
+    if not os.path.isfile(listing):
+        return
+    now = now_ns if now_ns is not None else time.time_ns()
+    future = 0
+    if kit and os.path.isdir(kit):
+        for dirpath, _dirs, names in os.walk(kit):
+            for n in names:
+                p = os.path.join(dirpath, n)
+                try:
+                    if os.stat(p).st_mtime_ns > now:
+                        os.utime(p, ns=(now, now))
+                        future += 1
+                except OSError:
+                    pass
+    files = []
+    with open(listing, encoding='utf-8') as f:
+        files += [('source/' + l.strip(), os.path.join(ROOT, *l.strip().split('/'))) for l in f if l.strip()]
+    deps = os.path.join(kit, 'deps') if kit else None
+    if deps and os.path.isdir(deps):
+        for dirpath, dirs, names in os.walk(deps):
+            dirs.sort()
+            for n in sorted(names):
+                p = os.path.join(dirpath, n)
+                files.append(('deps/' + os.path.relpath(p, deps).replace('\\', '/'), p))
+    record_path = os.path.join(out, SOURCE_TIMES)
+    try:
+        with open(record_path, encoding='utf-8') as f:
+            old = json.load(f)
+        if not isinstance(old, dict):
+            old = None
+    except (OSError, ValueError):
+        old = None
+    built_before = os.path.isfile(os.path.join(out, 'build', 'build.ninja'))
+    record, changed = {}, 0
+    for key, path in files:
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue
+        mtime = st.st_mtime_ns
+        rec = old.get(key) if old else None
+        if rec and rec[0] == st.st_size and rec[1] == mtime:
+            digest, target = rec[2], mtime  # untouched since the last build
+        else:
+            digest = sha1_file(path)
+            if rec and rec[2] == digest:
+                target = rec[1]  # the same content: its time at the last build
+            elif rec or old is not None or built_before:
+                target = now  # changed, new to this release, or unknown with a build from before
+                changed += 1
+            else:
+                target = mtime  # a first build: nothing to be older than
+        if target > now:
+            target = now
+            future += 1
+        if target != mtime:
+            os.utime(path, ns=(target, target))
+        record[key] = [st.st_size, target, digest]
+    tmp = record_path + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump(record, f, separators=(',', ':'))
+    os.replace(tmp, record_path)
+    if changed or future:
+        emit('INFO', 'update', '%d source files dated now (%d changed or new, %d were dated in the future)'
+             % (changed + future, changed, future))
 
 
 # ---- folders whose path is not ASCII (Windows) ----
