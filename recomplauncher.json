@@ -1,0 +1,131 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Onimusha: Warlords",
+  "repo": "TheBozos/Onimusha_Recomp",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your disc image of the USA release, serial SLUS-20018 (.iso, or .bin/.cue).",
+      "formats": [{ "type": "file" }],
+      "check": { "iso9660": "SLUS_200.18", "ids": ["SLUS-20018"] },
+      "dumps": [{ "name": "USA", "size": 4043276288, "crc32": "f8ff73be" }]
+    }
+  ],
+  "prepare": {
+    "program": ["kit/python/python.exe"],
+    "args": ["-I", "-X", "utf8", "{install}/source/tools/oni_build.py", "--disc={input:game}",
+             "--out", "{install}/build", "--game", "{install}/game", "--progress-lines"],
+    "label": "Building the game from your disc",
+    "done": ["{install}/game/built_from.ini"],
+    "keeps_copy": true
+  },
+  "start": {
+    "program": ["game/onimusha.exe"],
+    "args": ["--elf", "{install}/game/oni.elf", "--iso", "{install}/game/disc.iso"],
+    "env": { "PS2X_USER_DIR": "{data}" }
+  },
+  "folders": {
+    "game": [{ "path": "{install}/game" }],
+    "saves": [{ "path": "{data}/mc0" }],
+    "logs": [{ "path": "{data}/logs" }]
+  },
+  "saves": ["{data}/mc0", "{data}/mc1"],
+  "config": [
+    { "format": "ini", "file": [{ "path": "{data}/video.ini" }] },
+    { "id": "game", "format": "ini", "file": [{ "path": "{data}/onimusha.ini" }] }
+  ],
+  "settings": [
+    {
+      "id": "mode", "label": "Display mode",
+      "choices": [
+        { "label": "Windowed", "set": { "video/mode": "windowed" } },
+        { "label": "Borderless", "set": { "video/mode": "borderless" } },
+        { "label": "Full screen", "set": { "video/mode": "fullscreen" } }
+      ],
+      "defaults": { "video/mode": "windowed" }
+    },
+    {
+      "id": "widescreen", "label": "Widescreen", "in": "game",
+      "help": "The picture zoomed to 16:9 in play and in the movies, its top and bottom cut (the rooms are 4:3 pictures); menus stay 4:3.",
+      "choices": [
+        { "label": "Off (4:3)", "set": { "widescreen": "off" } },
+        { "label": "On (16:9)", "set": { "widescreen": "on" } }
+      ],
+      "defaults": { "widescreen": "off" }
+    },
+    {
+      "id": "frame_rate", "label": "Frame rate",
+      "help": "Above 60, frames between the game's are drawn in between; the game itself still runs at its own speed.",
+      "choices": [
+        { "label": "60 (the game's)", "set": { "video/frame_rate": "game" } },
+        { "label": "Monitor's refresh", "set": { "video/frame_rate": "monitor" } },
+        { "label": "120", "set": { "video/frame_rate": "120" } },
+        { "label": "144", "set": { "video/frame_rate": "144" } },
+        { "label": "240", "set": { "video/frame_rate": "240" } }
+      ],
+      "defaults": { "video/frame_rate": "game" }
+    },
+    {
+      "id": "render_scale", "label": "Render scale",
+      "help": "The 3D drawn at this many times the window's size.",
+      "choices": [
+        { "label": "1x", "set": { "video/render_scale": "1" } },
+        { "label": "1.5x", "set": { "video/render_scale": "1.5" } },
+        { "label": "2x", "set": { "video/render_scale": "2" } },
+        { "label": "3x", "set": { "video/render_scale": "3" } },
+        { "label": "4x", "set": { "video/render_scale": "4" } }
+      ],
+      "defaults": { "video/render_scale": "1" }
+    },
+    {
+      "id": "anti_aliasing", "label": "Anti-aliasing",
+      "help": "Smooths the edges of the 3D (MSAA).",
+      "choices": [
+        { "label": "Off", "set": { "video/anti_aliasing": "off" } },
+        { "label": "2x", "set": { "video/anti_aliasing": "2x" } },
+        { "label": "4x", "set": { "video/anti_aliasing": "4x" } },
+        { "label": "8x", "set": { "video/anti_aliasing": "8x" } }
+      ],
+      "defaults": { "video/anti_aliasing": "off" }
+    },
+    {
+      "id": "texture_smoothing", "label": "Texture smoothing",
+      "help": "Off samples textures as the PS2 does; the others stop distant textures shimmering.",
+      "choices": [
+        { "label": "Off", "set": { "video/texture_smoothing": "off" } },
+        { "label": "Trilinear", "set": { "video/texture_smoothing": "trilinear" } },
+        { "label": "4x anisotropic", "set": { "video/texture_smoothing": "4x" } },
+        { "label": "8x anisotropic", "set": { "video/texture_smoothing": "8x" } },
+        { "label": "16x anisotropic", "set": { "video/texture_smoothing": "16x" } }
+      ],
+      "defaults": { "video/texture_smoothing": "off" }
+    },
+    {
+      "id": "pause_in_background", "label": "Pause in the background", "advanced": true,
+      "help": "Holds the game while another window has the focus.",
+      "choices": [
+        { "label": "Off", "set": { "video/pause_in_background": "off" } },
+        { "label": "On", "set": { "video/pause_in_background": "on" } }
+      ],
+      "defaults": { "video/pause_in_background": "off" }
+    },
+    {
+      "id": "fast_forward", "label": "Fast-forward speed", "advanced": true,
+      "help": "The game's speed while fast forward is held (` on the keyboard, or the touchpad).",
+      "choices": [
+        { "label": "2x", "set": { "video/fast_forward": "2x" } },
+        { "label": "3x", "set": { "video/fast_forward": "3x" } },
+        { "label": "5x", "set": { "video/fast_forward": "5x" } },
+        { "label": "10x", "set": { "video/fast_forward": "10x" } },
+        { "label": "Unlimited", "set": { "video/fast_forward": "unlimited" } }
+      ],
+      "defaults": { "video/fast_forward": "3x" }
+    }
+  ],
+  "actions": [
+    { "id": "logs", "label": "Logs", "help": "The game's logs, for a bug report.", "open": "logs" }
+  ],
+  "looks": { "graphics": "opengl" },
+  "system": { "windows": { "version": "10", "graphics": { "opengl": "3.3" } } }
+}

@@ -13,7 +13,8 @@ ISO and BIN/CUE use the engine's disc reader.
   kit/python/python.exe -I -X utf8 source/tools/oni_build.py --disc IMAGE --out build --game game
 
 The bundled kit builds offline without MSYS2, git or an installed Python. --check validates a disc
-without building. PROGRESS/PERCENT/SKIP/DONE/ERROR/RESULT lines use the same launcher protocol as TMB.
+without building. PROGRESS/PERCENT/SKIP/DONE/ERROR/RESULT lines use the same launcher protocol as TMB;
+--progress-lines adds RecompLauncher's "progress <0 to 1> <text>" (recomplauncher.json at the repo's top).
 """
 import argparse
 import glob
@@ -69,8 +70,31 @@ class BuildError(Exception):
     pass
 
 
+# --progress-lines: RecompLauncher's setup step (recomplauncher.json's prepare) reads "progress <0 to 1> <text>" lines.
+PROGRESS_LINES = False
+# Each step's share of the bar: its seconds on a first build from the release zip with the kit (measured 2026-12-01:
+# 0.1, 0.4, 67, 10, 2.5, 74, 0.1 s on 16 threads).
+STEP_WEIGHTS = {'verify': 1, 'extract': 1, 'configure': 67, 'tools': 10, 'recompile': 3, 'compile': 74, 'stage': 1}
+
+
 def emit(*parts):
     print(' '.join(str(p) for p in parts), flush=True)
+    if PROGRESS_LINES:
+        line = progress_line(parts)
+        if line:
+            print(line, flush=True)
+
+
+def progress_line(parts):
+    """RecompLauncher's line for a PROGRESS (a step starts) or PERCENT (it moves on) line, else None: the share of the
+    whole build done, and the step's title (recomplauncher.com/sdk, prepare)."""
+    if len(parts) < 3 or parts[0] not in ('PROGRESS', 'PERCENT') or parts[1] not in STEP_WEIGHTS:
+        return None
+    step = parts[1]
+    pct = int(parts[2]) if parts[0] == 'PERCENT' else 0
+    before = sum(STEP_WEIGHTS[s] for s in STEPS[:STEPS.index(step)])
+    done = (before + STEP_WEIGHTS[step] * min(max(pct, 0), 100) / 100) / sum(STEP_WEIGHTS.values())
+    return 'progress %.3f %s%s' % (min(done, 0.999), STEP_TITLES[step], ' (%d%%)' % pct if parts[0] == 'PERCENT' else '')
 
 
 def load_engine(path=None):
@@ -697,6 +721,7 @@ class Build:
         redo_from = STEPS.index(self.args.redo) if self.args.redo else len(STEPS)
         n = len(STEPS)
         dirty = False
+        ran = False
         total_start = time.time()
         for i, step in enumerate(STEPS, 1):
             self.step = step
@@ -709,7 +734,7 @@ class Build:
                         emit('INFO', 'stopped', 'after ' + step)
                         return 0
                     continue
-                dirty = True  # every later step runs again (Ninja only redoes what changed)
+                dirty = ran = True  # every later step runs again (Ninja only redoes what changed)
                 emit('PROGRESS', step, '%d/%d' % (i, n), STEP_TITLES[step])
                 t = time.time()
                 self.state[step] = {'done': False}
@@ -738,6 +763,8 @@ class Build:
         launcher = os.path.join(self.game, 'Play Onimusha.cmd' if os.name == 'nt' else 'play_onimusha.sh')
         emit('INFO', 'total', '%.1f s' % (time.time() - total_start))
         emit('RESULT', self.game, launcher)
+        if PROGRESS_LINES:
+            print('progress 1 %s' % ('Ready to play' if ran else 'Already built'), flush=True)
         return 0
 
 
@@ -799,7 +826,8 @@ def check_disc(path):
 
 def main():
     ap = argparse.ArgumentParser(description='Builds Onimusha: Warlords (USA) as a native PC game from your own disc.')
-    ap.add_argument('--disc', required=True, help='the disc image (.iso, .bin, .cue) or an extracted disc folder')
+    ap.add_argument('--disc', help='the disc image (.iso, .bin, .cue) or an extracted disc folder (default: the '
+                    'disc.iso an earlier build left in the game folder)')
     ap.add_argument('--out', default='oni_build', help='the work folder; the game ends up in <out>/Onimusha')
     ap.add_argument('--game', help='the game folder to stage (default: <out>/Onimusha)')
     ap.add_argument('--check', action='store_true', help='only check the disc (no work folder): OK <message> or '
@@ -818,7 +846,21 @@ def main():
     ap.add_argument('--jobs', type=int, default=os.cpu_count() or 4)
     ap.add_argument('--redo', choices=STEPS, help='run this step and the ones after it again')
     ap.add_argument('--stop-after', choices=STEPS, help='stop once this step is done')
+    ap.add_argument('--progress-lines', action='store_true', help='also print "progress <0 to 1> <text>" lines, for '
+                    'RecompLauncher (recomplauncher.json)')
     args = ap.parse_args()
+    global PROGRESS_LINES
+    PROGRESS_LINES = args.progress_lines
+    if not args.disc:
+        # Built before: the game folder keeps the disc image (a link to the player's, or a copy), so an update builds
+        # again without it (RecompLauncher's keeps_copy, after the player deleted their own).
+        kept = os.path.join(os.path.abspath(args.game) if args.game else os.path.join(os.path.abspath(args.out),
+                                                                                       'Onimusha'), 'disc.iso')
+        if not os.path.isfile(kept):
+            emit('ERROR', 'verify', 'no disc image given (--disc) and none kept from an earlier build: pick your '
+                 'Onimusha: Warlords disc image (USA, SLUS-20018)')
+            sys.exit(1)
+        args.disc = kept
     load_engine(args.engine)
     if args.check:
         sys.exit(check_disc(args.disc))

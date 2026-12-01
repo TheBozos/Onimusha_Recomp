@@ -44,6 +44,12 @@ Cheats, Save states, Profiler); rebinding the controls and the profiler stay the
 video settings and cheats are stored in `%APPDATA%\Onimusha_Recomp` and survive launcher updates. See
 [CHANGELOG.md](CHANGELOG.md) for what each release changes.
 
+**RecompLauncher.** Releases carry a [`recomplauncher.json`](recomplauncher.json), so
+[RecompLauncher](https://recomplauncher.com) can install Onimusha_Recomp, check your disc, prepare the game with the
+same build (its setup step), show the video settings on the game's page and back up the memory cards. A game set up
+there keeps its saves, settings and logs in its own `recompdata` folder, not in `%APPDATA%\Onimusha_Recomp`: copy `mc0`
+across to bring saves from Onimusha Launcher.
+
 ## Status
 
 **Playable from start to finish, natively in a window, at 60 frames a second.** The executable and its 98 code overlays
