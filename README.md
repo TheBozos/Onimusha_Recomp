@@ -96,6 +96,8 @@ human playthrough's feedback.
 | Movie captions (the epilogue's narration), the OPTION menu, Easy mode after four game overs | ✅ |
 | PC options: widescreen (a 16:9 zoom: the rooms are 4:3 pictures), render scale, anti-aliasing, texture smoothing and upscaling, frame rate above 60 (interpolated), window size and mode, saved in the user folder | ✅ |
 | In-game pages in the game's OPTION screen (L1 / R1): Graphics, Cheats, Save States, Close Game, pad-driven, drawn with the game's own font and parts | ✅ |
+| Installable through [RecompLauncher](https://recomplauncher.com) (`recomplauncher.json`: the disc checked against redump's dump, the game prepared and started, its video settings and card backups) | ✅ |
+| Built on a BozoEngine release (0.7.0, pinned by version and SHA-256), no submodule: the same game, byte for byte, in the reference runs | ✅ |
 | Linux build (BozoEngine and its CI build on Linux; the port's own runtime is untried there) | ⏳ |
 
 ✅ works · 🔧 in progress · ⏳ not reached yet
@@ -104,6 +106,12 @@ human playthrough's feedback.
 what remains open.
 
 ## Screenshots
+
+**2026-12-01.** Release 0.4.0: [RecompLauncher](https://recomplauncher.com) can install the port from its
+GitHub release, check the disc against redump's dump, prepare the game with the release's own build and start it, with the
+video settings and widescreen on the game's page and the memory cards backed up. The port now builds on BozoEngine's
+0.7.0 release instead of a git submodule; a deterministic boot and a story leg give byte-identical reference records
+against the old build.
 
 **2026-11-26.** The settings inside the game: the OPTION screen's L1 / R1 now turn to the port's own pages, drawn the
 way Options draws itself (its scroll, orbs, arrows and highlight, the game's message font) and driven by the pad. A
