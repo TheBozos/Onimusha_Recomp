@@ -4,12 +4,20 @@ All notable changes for players. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-01
+
+RecompLauncher can now install, prepare and start the game, and the port builds on a released version of BozoEngine. The game itself plays the same.
+
 ### Added
 - RecompLauncher support: releases carry a `recomplauncher.json`. [RecompLauncher](https://recomplauncher.com) checks the disc against the USA dump (SLUS-20018), prepares the game with the release's own build, starts it, shows the video settings (display mode, widescreen, frame rate, render scale, anti-aliasing, texture smoothing) on the game's page and backs up the memory cards. A game set up there keeps its saves, settings and logs in its `recompdata` folder.
 - Preparing again without a disc image uses the one the earlier preparation kept in the game folder, so an update can be built after the original image was deleted.
 
 ### Changed
 - **BozoEngine comes from its releases instead of a git submodule.** `cmake/bozo_engine.json` pins a release by version and SHA-256 (0.7.0), and configuring fetches it into `BozoEngine/` (`cmake/bozo_engine_fetch.cmake`, the scheme TMB_Recomp and SoulCaliburIII_Recomp use). A player's release still ships the engine's source in `source\BozoEngine` and builds offline; `release.ini` now stamps `engine_version`. To work on the engine and Onimusha together, point `BOZO_ENGINE_DIR` (or `oni_build.py --engine`) at a BozoEngine checkout.
+
+### Known limits
+- The whole game was played through by a scripted test player (with cheats, and teleports where it could not find its way); a human playthrough with a controller is still to come.
+- Linux is not qualified; the release is Windows only.
 
 ## [0.3.1] - 2026-11-30
 
