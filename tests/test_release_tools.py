@@ -2,6 +2,7 @@
 import contextlib
 import json
 import os
+import re
 import sys
 import tempfile
 import io
@@ -20,7 +21,7 @@ from unittest.mock import patch
 from types import SimpleNamespace
 
 REQUIRED = (
-    'Onimusha Launcher.exe', 'README.txt', 'CHANGELOG.md', 'LICENSES/TMB_Recomp/LICENSE',
+    'Onimusha Launcher.exe', 'README.txt', 'CHANGELOG.md', 'recomplauncher.json', 'LICENSES/TMB_Recomp/LICENSE',
     'LICENSES/BozoEngine/LICENSE', 'LICENSES/Onimusha_Recomp/LICENSE', 'source/VERSION', 'source/release.ini', 'kit/kit_manifest.json',
     'kit/python/python.exe', 'source/tools/oni_build.py', 'source/BozoEngine/CMakeLists.txt',
     'kit/deps/sdl3-src/CMakeLists.txt', 'kit/deps/imgui-src/imgui.cpp',
@@ -320,5 +321,120 @@ class CleanEnvironmentTests(unittest.TestCase):
             for name in ('SYSTEMROOT','WINDIR','COMSPEC'): self.assertEqual(env[name],values[name])
             self.assertNotIn('MSYSTEM',env)
             self.assertNotIn('msys64',env['PATH'])
+
+
+class RecompLauncherTests(unittest.TestCase):
+    """recomplauncher.json (RecompLauncher's manifest, recomplauncher.com/sdk) and what it runs."""
+
+    def manifest(self):
+        return json.loads((ROOT / 'recomplauncher.json').read_text(encoding='utf-8'))
+
+    def test_progress_lines_follow_the_steps(self):
+        self.assertEqual(oni_build.progress_line(('PROGRESS', 'verify', '1/7', 'Checking the disc')),
+                         'progress 0.000 Checking the disc')
+        before = sum(oni_build.STEP_WEIGHTS[s] for s in oni_build.STEPS[:oni_build.STEPS.index('compile')])
+        half = (before + oni_build.STEP_WEIGHTS['compile'] / 2) / sum(oni_build.STEP_WEIGHTS.values())
+        self.assertEqual(oni_build.progress_line(('PERCENT', 'compile', 50)),
+                         'progress %.3f Compiling (this takes a while) (50%%)' % half)
+        for other in (('SKIP', 'verify', '1/7'), ('DONE', 'stage', '7/7', 1.0), ('INFO', 'total', '1 s'),
+                      ('ERROR', 'compile', 'x')):
+            self.assertIsNone(oni_build.progress_line(other))
+        self.assertEqual(set(oni_build.STEP_WEIGHTS), set(oni_build.STEPS))
+        shares = []
+        for step in oni_build.STEPS:
+            for parts in (('PROGRESS', step, '', ''), ('PERCENT', step, 37), ('PERCENT', step, 100)):
+                shares.append(float(oni_build.progress_line(parts).split()[1]))
+        self.assertEqual(shares, sorted(shares))
+        self.assertTrue(0 <= shares[0] and shares[-1] < 1)
+
+    def test_a_missing_disc_says_why_and_an_earlier_build_keeps_one(self):
+        with tempfile.TemporaryDirectory() as folder:
+            def run(*extra):
+                return subprocess.run([sys.executable, '-I', '-X', 'utf8', str(ROOT / 'tools' / 'oni_build.py'),
+                                       '--out', str(Path(folder) / 'build'), '--game', str(Path(folder) / 'game')]
+                                      + list(extra), capture_output=True, text=True, encoding='utf-8')
+            r = run('--progress-lines')
+            self.assertEqual(r.returncode, 1)
+            self.assertIn('ERROR verify no disc image given', r.stdout.strip().splitlines()[-1])
+            # No --disc: the disc image an earlier build kept in the game folder (keeps_copy). Here it is not a disc.
+            (Path(folder) / 'game').mkdir()
+            (Path(folder) / 'game' / 'disc.iso').write_bytes(b'\0' * 65536)
+            r = run('--check')
+            self.assertEqual(r.returncode, 1)
+            self.assertIn('ERROR verify disc.iso', r.stdout)
+
+    def test_manifest_runs_what_the_release_ships(self):
+        m = self.manifest()
+        self.assertEqual(m['format'], 1)
+        disc = m['inputs'][0]
+        self.assertEqual(disc['id'], 'game')
+        self.assertEqual(disc['check']['iso9660'], oni_build.ELF_NAME)
+        self.assertEqual(disc['check']['ids'], ['SLUS-20018'])
+        # Redump's Onimusha: Warlords (USA), SLUS-20018 v1.00 (Original and Greatest Hits): its one dump
+        # (redump.org/disc/3769).
+        self.assertEqual(disc['dumps'], [{'name': 'USA', 'size': 4043276288, 'crc32': 'f8ff73be'}])
+        prepare, start = m['prepare'], m['start']
+        self.assertEqual(prepare['program'], ['kit/python/python.exe'])
+        self.assertIn('kit/python/python.exe', REQUIRED)
+        self.assertIn('{install}/source/tools/oni_build.py', prepare['args'])
+        self.assertIn('source/tools/oni_build.py', REQUIRED)
+        # The disc as one argument: RecompLauncher leaves it out when the player's copy is gone (keeps_copy).
+        self.assertTrue(prepare['keeps_copy'])
+        self.assertEqual([a for a in prepare['args'] if '{input:game}' in a], ['--disc={input:game}'])
+        help_text = subprocess.run([sys.executable, '-I', str(ROOT / 'tools' / 'oni_build.py'), '--help'],
+                                   capture_output=True, text=True, check=True).stdout
+        for flag in (a.split('=', 1)[0] for a in prepare['args'] if a.startswith('--')):
+            self.assertIn(flag, help_text)
+        self.assertIn('--progress-lines', prepare['args'])
+        self.assertEqual(prepare['done'], ['{install}/game/built_from.ini'])
+        self.assertEqual(start['program'], ['game/' + oni_build.GAME_EXE + '.exe'])
+        # The game folder holds the prepared ELF (oni.elf, what Play Onimusha.cmd starts), not the disc's SLUS_200.18.
+        self.assertEqual(start['args'], ['--elf', '{install}/game/oni.elf', '--iso', '{install}/game/disc.iso'])
+        self.assertIn("'oni.elf'", (ROOT / 'tools' / 'oni_build.py').read_text(encoding='utf-8'))
+        # Everything the game writes (cards, settings, logs, save states) in RecompLauncher's {data}.
+        self.assertEqual(start['env'], {'PS2X_USER_DIR': '{data}'})
+        self.assertEqual(m['saves'], ['{data}/mc0', '{data}/mc1'])
+
+    def test_settings_are_keys_the_game_reads(self):
+        m = self.manifest()
+        configs = {c.get('id', 'main'): c for c in m['config']}
+        self.assertEqual(configs['main'], {'format': 'ini', 'file': [{'path': '{data}/video.ini'}]})
+        self.assertEqual(configs['game'], {'id': 'game', 'format': 'ini', 'file': [{'path': '{data}/onimusha.ini'}]})
+        engine = ROOT / 'BozoEngine' / 'runtime' / 'app' / 'video_settings.cpp'
+        if not engine.is_file():
+            self.skipTest('BozoEngine not fetched (cmake -P cmake/bozo_engine_fetch.cmake)')
+        # video.ini: BozoEngine's writer, keys in [video]; onimusha.ini: the port's own (runtime/oni_display.cpp), no
+        # section. Onimusha's widescreen is its own (the engine's video/widescreen is not offered).
+        written = {'main': set(re.findall(r'<< "([a-z_]+) = "', engine.read_text(encoding='utf-8'))),
+                   'game': set(re.findall(r'<< "([a-z_]+) = "',
+                                          (ROOT / 'runtime' / 'oni_display.cpp').read_text(encoding='utf-8')))}
+        self.assertEqual(written['game'], {'widescreen'})
+        ids = [s['id'] for s in m['settings']]
+        self.assertEqual(len(ids), len(set(ids)))
+        for setting in m['settings']:
+            where = setting.get('in', 'main')
+            keys = set(setting['defaults'])
+            for choice in setting['choices']:
+                self.assertEqual(set(choice['set']), keys, setting['id'])
+            for key in keys:
+                if where == 'main':
+                    section, name = key.split('/')
+                    self.assertEqual(section, 'video')
+                else:
+                    self.assertNotIn('/', key)
+                    name = key
+                self.assertIn(name, written[where], setting['id'])
+            values = [c['set'][k] for c in setting['choices'] for k in keys]
+            self.assertEqual(len(values), len(set(values)), setting['id'])
+            self.assertIn(setting['defaults'], [c['set'] for c in setting['choices']], setting['id'])
+
+    def test_release_zip_carries_the_manifest_at_its_top(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'no_manifest.zip'
+            with zipfile.ZipFile(path, 'w') as archive:
+                for name in REQUIRED:
+                    if name != 'recomplauncher.json':
+                        archive.writestr('Onimusha_Recomp_Bozo/' + name, b'fixture')
+            self.assertIn('Onimusha_Recomp_Bozo/recomplauncher.json is missing', make_release.verify_zip(path))
 
 if __name__ == '__main__': unittest.main()

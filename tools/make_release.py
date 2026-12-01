@@ -29,7 +29,8 @@ What it does, from <commit> (default HEAD; only committed files count, the worki
   changelog  CHANGELOG.md's section for the version (## [x.y.z], Keep a Changelog), from the commit: the release
              refuses to be made without one (an empty one, or only "Unreleased", too) unless
              --allow-missing-changelog (test builds). CHANGELOG.md is shipped at the zip's top (the launcher's
-             "What's new" reads it) and the section is the release notes' "What's new".
+             "What's new" reads it) and the section is the release notes' "What's new". recomplauncher.json (the
+             commit's) is shipped at the zip's top too, where RecompLauncher reads it.
   zip        Onimusha_Recomp-<version>-bozo.zip (deflate, entries sorted, every timestamp the commit's), <zip>.sha256,
              RELEASE_NOTES.md (the changelog section, the hashes, the source offer: the GitHub release's body). The
              zip's names are audited again.
@@ -67,6 +68,8 @@ NAME = 'Onimusha_Recomp'
 # Canonical player archive and installation folder, matching the TMB launcher workflow.
 FLAVOR = 'bozo'
 TOP = 'Onimusha_Recomp_Bozo'
+# RecompLauncher's manifest (recomplauncher.com/sdk): at the repo's top, shipped at the zip's top.
+RECOMPLAUNCHER_JSON = 'recomplauncher.json'
 VERSION_RE = re.compile(r'^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$')
 MSYS2_SOURCES = 'https://repo.msys2.org/mingw/sources/'
 # The launcher's font (launcher/CMakeLists.txt pins the same commit and hash).
@@ -783,6 +786,10 @@ class Release:
                 at = at + 1 if at >= 0 else len(text)
                 text = text[:at] + '## [%s] - test build\n\n%s\n\n' % (self.version, self.changelog_section) + text[at:]
             write_text(os.path.join(self.stage, 'CHANGELOG.md'), text, crlf=True)
+        # RecompLauncher's manifest at the top, next to the launcher, where RecompLauncher reads it: the commit's.
+        manifest = git('show', '%s:%s' % (self.commit, RECOMPLAUNCHER_JSON), binary=True)
+        with open(os.path.join(self.stage, RECOMPLAUNCHER_JSON), 'wb') as f:
+            f.write(manifest)
 
     # -- the changelog
 
@@ -992,7 +999,8 @@ def verify_zip(path, top=TOP):
                 problems.append('%s: an ELF file' % n)
             if len(head) >= 0x8006 and head[0x8001:0x8006] == b'CD001':
                 problems.append('%s: an ISO9660 volume' % n)
-        for need in ('Onimusha Launcher.exe', 'README.txt', 'CHANGELOG.md', 'LICENSES/Onimusha_Recomp/LICENSE',
+        for need in ('Onimusha Launcher.exe', 'README.txt', 'CHANGELOG.md', RECOMPLAUNCHER_JSON,
+                     'LICENSES/Onimusha_Recomp/LICENSE',
                      'LICENSES/BozoEngine/LICENSE', 'LICENSES/TMB_Recomp/LICENSE', 'source/VERSION', 'source/release.ini', 'kit/kit_manifest.json',
                      'kit/python/python.exe', 'source/tools/oni_build.py', 'source/BozoEngine/CMakeLists.txt',
                      'kit/deps/sdl3-src/CMakeLists.txt', 'kit/deps/imgui-src/imgui.cpp'):
