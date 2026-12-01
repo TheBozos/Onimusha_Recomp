@@ -72,8 +72,9 @@ class BuildError(Exception):
 
 # --progress-lines: RecompLauncher's setup step (recomplauncher.json's prepare) reads "progress <0 to 1> <text>" lines.
 PROGRESS_LINES = False
-# Each step's share of the bar: its seconds on a first build from the release zip with the kit (measured).
-STEP_WEIGHTS = {'verify': 1, 'extract': 2, 'configure': 130, 'tools': 11, 'recompile': 9, 'compile': 62, 'stage': 1}
+# Each step's share of the bar: its seconds on a first build from the release zip with the kit (measured 2026-12-01:
+# 0.1, 0.4, 67, 10, 2.5, 74, 0.1 s on 16 threads).
+STEP_WEIGHTS = {'verify': 1, 'extract': 1, 'configure': 67, 'tools': 10, 'recompile': 3, 'compile': 74, 'stage': 1}
 
 
 def emit(*parts):
