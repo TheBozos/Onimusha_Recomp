@@ -4,6 +4,10 @@ All notable changes for players. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-03
+
+The port now runs on Linux too: a Linux download with the same launcher, built on your PC from your own disc. On Linux the game computes exactly what the Windows build does.
+
 ### Added
 - **A Linux download**, `Onimusha_Recomp-<version>-linux.tar.gz`: the same launcher for Linux (`onimusha-launcher`), the code, the SDL3 and Dear ImGui sources and the same minimal FFmpeg as the Windows kit's, built for Linux. It builds the game with your system's compiler and Python; **Prepare the game** names the packages to install for your distribution when one is missing, and the Update button installs the next Linux release. Saves and settings are in `~/.local/share/onimusha-recomp`.
 - RecompLauncher can install and run the Linux download too (`recomplauncher.json`: `kit/python3`, the system's, for the setup step; `game/onimusha` to play).
@@ -13,6 +17,10 @@ All notable changes for players. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 - The release zip no longer carries Python's bytecode cache (`source/tools/__pycache__`).
+
+### Known limits
+- The whole game was played through by a scripted test player (with cheats, and teleports where it could not find its way); a human playthrough with a controller is still to come.
+- Linux was checked on Ubuntu 24.04 with software rendering and no sound device (the launcher's preparation, a short play, and reference runs identical to Windows); a real GPU, Wayland, sound and other distributions are not checked yet.
 
 ## [0.4.0] - 2026-12-01
 
