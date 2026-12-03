@@ -75,8 +75,8 @@ rooms, their animated backgrounds and the movies (with their captions) are decod
 by the game's own VU1 microprograms translated to C++, with the rooms' depth and their shadows. The whole story has
 been played through by a scripted bot, with the optional Dark Realm, every Fluorite, the post-game unlocks and Oni
 Spirits' twelve holy grounds; saving and loading go through the game's own memory-card menus. PC options: widescreen
-(a 16:9 zoom), render scale, anti-aliasing, texture smoothing and upscaling, higher frame rates. It builds and plays
-on Linux too, computing exactly what the Windows build does. Next: a human playthrough's feedback.
+(a 16:9 zoom), render scale, anti-aliasing, texture smoothing and upscaling, higher frame rates. Since release 0.5.0 it has
+a Linux download too, computing exactly what the Windows build does. Next: a human playthrough's feedback.
 
 | Milestone on BozoEngine | |
 |---|:---:|
@@ -115,7 +115,7 @@ on Linux too, computing exactly what the Windows build does. Next: a human playt
 | In-game pages in the game's OPTION screen (L1 / R1): Graphics, Cheats, Save States, Close Game, pad-driven, drawn with the game's own font and parts | ✅ |
 | Installable through [RecompLauncher](https://recomplauncher.com) (`recomplauncher.json`: the disc checked against redump's dump, the game prepared and started, its video settings and card backups) | ✅ |
 | Built on a BozoEngine release (0.7.16, pinned by version and SHA-256), no submodule: the same game, byte for byte, in the reference runs | ✅ |
-| Linux: the launcher builds from the disc and plays (Ubuntu 24.04, X11, Mesa), byte-identical reference runs to Windows' | 🧪 |
+| Linux: a Linux download since release 0.5.0; the launcher builds from the disc and plays (checked on Ubuntu 24.04, X11, Mesa; a real GPU, Wayland and sound not yet), byte-identical reference runs to Windows' | 🧪 |
 
 ✅ works · 🔧 in progress · ⏳ not reached yet
 
@@ -124,7 +124,7 @@ what remains open.
 
 ## Screenshots
 
-**2026-12-03.** Linux: the same launcher prepares the game with the system's compiler and Python (here in a fresh
+**2026-12-03.** Release 0.5.0, Linux: the same launcher prepares the game with the system's compiler and Python (here in a fresh
 Ubuntu 24.04, stopped halfway and resumed) and the game plays at 60 frames a second on Mesa. A deterministic boot of
 6,000 frames and a story leg give reference records byte-identical to the Windows build's. RecompLauncher installs
 and runs the Linux download too. The port also moves to BozoEngine 0.7.16.
@@ -432,7 +432,7 @@ backgrounds decoded natively, the logo's fade drawn from the game's fade sprite.
 
 A fully playable *Onimusha: Warlords* as a native PC program, from the opening to the ending, drawing and playing
 sound directly from the game's data. Accuracy and complete gameplay coverage come first (done: the whole game plays);
-presentation options (widescreen, render scale, anti-aliasing) are in; Linux follows.
+presentation options (widescreen, render scale, anti-aliasing) are in; so is Linux (release 0.5.0).
 
 ## How it works
 
