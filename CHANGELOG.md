@@ -4,6 +4,9 @@ All notable changes for players. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Changed
+- **BozoEngine 0.7.16** (was 0.7.0). For this game: the window's frame pacing keeps its schedule after a late frame and locks to the monitor's refresh rate more steadily, and the game and present threads run above other programs. The engine's float sine and cosine are now the same on every system (the Linux build's prerequisite). The deterministic reference runs (a 6,000-frame boot and a story leg) are byte-identical to 0.7.0's.
+
 ## [0.4.0] - 2026-12-01
 
 RecompLauncher can now install, prepare and start the game, and the port builds on a released version of BozoEngine. The game itself plays the same.
