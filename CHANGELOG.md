@@ -4,8 +4,15 @@ All notable changes for players. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Added
+- **A Linux download**, `Onimusha_Recomp-<version>-linux.tar.gz`: the same launcher for Linux (`onimusha-launcher`), the code, the SDL3 and Dear ImGui sources and the same minimal FFmpeg as the Windows kit's, built for Linux. It builds the game with your system's compiler and Python; **Prepare the game** names the packages to install for your distribution when one is missing, and the Update button installs the next Linux release. Saves and settings are in `~/.local/share/onimusha-recomp`.
+- RecompLauncher can install and run the Linux download too (`recomplauncher.json`: `kit/python3`, the system's, for the setup step; `game/onimusha` to play).
+
 ### Changed
 - **BozoEngine 0.7.16** (was 0.7.0). For this game: the window's frame pacing keeps its schedule after a late frame and locks to the monitor's refresh rate more steadily, and the game and present threads run above other programs. The engine's float sine and cosine are now the same on every system (the Linux build's prerequisite). The deterministic reference runs (a 6,000-frame boot and a story leg) are byte-identical to 0.7.0's.
+
+### Fixed
+- The release zip no longer carries Python's bytecode cache (`source/tools/__pycache__`).
 
 ## [0.4.0] - 2026-12-01
 
