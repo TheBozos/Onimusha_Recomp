@@ -97,7 +97,7 @@ human playthrough's feedback.
 | PC options: widescreen (a 16:9 zoom: the rooms are 4:3 pictures), render scale, anti-aliasing, texture smoothing and upscaling, frame rate above 60 (interpolated), window size and mode, saved in the user folder | ✅ |
 | In-game pages in the game's OPTION screen (L1 / R1): Graphics, Cheats, Save States, Close Game, pad-driven, drawn with the game's own font and parts | ✅ |
 | Installable through [RecompLauncher](https://recomplauncher.com) (`recomplauncher.json`: the disc checked against redump's dump, the game prepared and started, its video settings and card backups) | ✅ |
-| Built on a BozoEngine release (0.7.0, pinned by version and SHA-256), no submodule: the same game, byte for byte, in the reference runs | ✅ |
+| Built on a BozoEngine release (0.7.16, pinned by version and SHA-256), no submodule: the same game, byte for byte, in the reference runs | ✅ |
 | Linux build (BozoEngine and its CI build on Linux; the port's own runtime is untried there) | ⏳ |
 
 ✅ works · 🔧 in progress · ⏳ not reached yet
