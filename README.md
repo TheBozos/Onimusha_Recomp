@@ -4,10 +4,10 @@
 
 # Onimusha_Recomp
 
-**A native PC port of *Onimusha: Warlords* (NTSC-U, `SLUS-20018`), made by statically recompiling the game's PlayStation 2 code to C++. Windows now; Linux later.**<br>
+**A native PC port of *Onimusha: Warlords* (NTSC-U, `SLUS-20018`), made by statically recompiling the game's PlayStation 2 code to C++. Windows and Linux.**<br>
 Built on [BozoEngine](https://github.com/TheBozos/BozoEngine), The Bozos' own toolchain: the game's EE code recompiled to C++, every library and kernel call it makes answered by native code. No PS2 hardware model at any level: no GS, VU, VIF/GIF, DMA, IOP or SPU2.
 
-![Platform](https://img.shields.io/badge/platform-Windows%20(Linux%20later)-1b8cff)
+![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-1b8cff)
 ![Compiler](https://img.shields.io/badge/compiler-GCC%20%7C%20Clang-1b8cff)
 ![Based on](https://img.shields.io/badge/based%20on-BozoEngine-17a35b)
 ![Status](https://img.shields.io/badge/status-playable%20start%20to%20finish-17a35b)
@@ -23,7 +23,7 @@ Built on [BozoEngine](https://github.com/TheBozos/BozoEngine), The Bozos' own to
 > |---|---|
 > | `SLUS_200.18` | `21166f0c7ec1ee2e6dfb87e81af242efaf521dc7` |
 
-## For players (Windows)
+## For players (Windows and Linux)
 
 Download **`Onimusha_Recomp-<version>-bozo.zip`** from [Releases](https://github.com/TheBozos/Onimusha_Recomp/releases/latest),
 check its `.sha256`, and extract it to a writable folder such as `D:\Games\Onimusha_Recomp_Bozo` (not Program Files).
@@ -50,6 +50,23 @@ same build (its setup step), show the video settings on the game's page and back
 there keeps its saves, settings and logs in its own `recompdata` folder, not in `%APPDATA%\Onimusha_Recomp`: copy `mc0`
 across to bring saves from Onimusha Launcher.
 
+**Linux.** Download `Onimusha_Recomp-<version>-linux.tar.gz` and check it (`sha256sum`). It holds the same launcher
+(`onimusha-launcher`), our code, the SDL3 and Dear ImGui sources and the same minimal FFmpeg as the Windows download,
+but no compiler: the game is built with your system's. Install GCC, CMake, Ninja, pkg-config, Python 3 and the X11 or
+Wayland, OpenGL and audio development files; on Debian or Ubuntu:
+
+```bash
+sudo apt install build-essential cmake ninja-build pkg-config python3 libx11-dev libxext-dev libxrandr-dev \
+  libxcursor-dev libxi-dev libxss-dev libxtst-dev libxfixes-dev libxkbcommon-dev libwayland-dev libdecor-0-dev \
+  libegl-dev libgl-dev libpipewire-0.3-dev libpulse-dev libasound2-dev libudev-dev
+```
+
+On Fedora, Arch or openSUSE, **Prepare the game** names the packages when one is missing. Then `tar xzf` it anywhere
+with about 10 GB free, run `Onimusha_Recomp_Bozo/onimusha-launcher`, select your disc image, **Prepare the game**
+and **Play**. The disc picker is your desktop's file dialog (xdg-desktop-portal) or zenity. Saves and settings are in
+`~/.local/share/onimusha-recomp`; the Update button installs the next Linux release. RecompLauncher installs the Linux
+download too.
+
 ## Status
 
 **Playable from start to finish, natively in a window, at 60 frames a second.** The executable and its 98 code overlays
@@ -58,8 +75,8 @@ rooms, their animated backgrounds and the movies (with their captions) are decod
 by the game's own VU1 microprograms translated to C++, with the rooms' depth and their shadows. The whole story has
 been played through by a scripted bot, with the optional Dark Realm, every Fluorite, the post-game unlocks and Oni
 Spirits' twelve holy grounds; saving and loading go through the game's own memory-card menus. PC options: widescreen
-(a 16:9 zoom), render scale, anti-aliasing, texture smoothing and upscaling, higher frame rates. Next: Linux, and a
-human playthrough's feedback.
+(a 16:9 zoom), render scale, anti-aliasing, texture smoothing and upscaling, higher frame rates. It builds and plays
+on Linux too, computing exactly what the Windows build does. Next: a human playthrough's feedback.
 
 | Milestone on BozoEngine | |
 |---|:---:|
@@ -98,7 +115,7 @@ human playthrough's feedback.
 | In-game pages in the game's OPTION screen (L1 / R1): Graphics, Cheats, Save States, Close Game, pad-driven, drawn with the game's own font and parts | ✅ |
 | Installable through [RecompLauncher](https://recomplauncher.com) (`recomplauncher.json`: the disc checked against redump's dump, the game prepared and started, its video settings and card backups) | ✅ |
 | Built on a BozoEngine release (0.7.16, pinned by version and SHA-256), no submodule: the same game, byte for byte, in the reference runs | ✅ |
-| Linux build (BozoEngine and its CI build on Linux; the port's own runtime is untried there) | ⏳ |
+| Linux: the launcher builds from the disc and plays (Ubuntu 24.04, X11, Mesa), byte-identical reference runs to Windows' | 🧪 |
 
 ✅ works · 🔧 in progress · ⏳ not reached yet
 
@@ -106,6 +123,16 @@ human playthrough's feedback.
 what remains open.
 
 ## Screenshots
+
+**2026-12-03.** Linux: the same launcher prepares the game with the system's compiler and Python (here in a fresh
+Ubuntu 24.04, stopped halfway and resumed) and the game plays at 60 frames a second on Mesa. A deterministic boot of
+6,000 frames and a story leg give reference records byte-identical to the Windows build's. RecompLauncher installs
+and runs the Linux download too. The port also moves to BozoEngine 0.7.16.
+
+<p align="center">
+  <img src="docs/screenshots/2026-12-03-bozo-linux-launcher.png" width="400" alt="The Linux launcher preparing the game: 20 %, the disc's files read and the code recompiled before the stop, Compiling (the long part) at 50 %">
+  <img src="docs/screenshots/2026-12-03-bozo-linux-forest.png" width="400" alt="The Linux build: Samanosuke on the forest path, the HUD in the corner">
+</p>
 
 **2026-12-01.** Release 0.4.0: [RecompLauncher](https://recomplauncher.com) can install the port from its
 GitHub release, check the disc against redump's dump, prepare the game with the release's own build and start it, with the
@@ -450,7 +477,8 @@ SHA-256 in `cmake/bozo_engine.json`. To build on engine work not released yet, p
 
 ## Requirements
 
-- Windows 10/11 with [MSYS2](https://www.msys2.org/) (UCRT64, see below); Linux is not qualified yet
+- Windows 10/11 with [MSYS2](https://www.msys2.org/) (UCRT64, see below), or a 64-bit Linux with X11 or Wayland
+  (GCC 13 or newer was tested; the packages above for players, plus `make`)
 - CMake 3.21+, Ninja, GCC with C++20 support
 - `bsdtar` (libarchive) to extract the disc, Python 3, GNU make and curl for `scripts/build_ffmpeg.sh`
 - OpenGL 3.3 for the window; SDL3 and ImGui are fetched at pinned revisions by BozoEngine
@@ -501,6 +529,13 @@ Run the scripts in an MSYS2 **UCRT64** shell; MSVC is not supported for this por
 ```bash
 pacman -S --needed mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,pkgconf,libarchive,python} git make
 ```
+
+### Linux
+
+The same scripts in any shell (`scripts/build_ffmpeg.sh` builds the same FFmpeg as Windows', no assembly), or
+`python3 tools/oni_build.py --disc <image> --out build/linux --game build/linux/game`, which checks the prerequisites
+first and names the packages to install. Executables have no `.exe`; the user folder is
+`~/.local/share/onimusha-recomp`.
 
 ## Disc facts
 

@@ -46,6 +46,7 @@ What it does, from <commit> (default HEAD; only committed files count, the worki
 Standard library only (Python 3.8+; the kit's embeddable Python runs it too). Needs git; gh only for --publish.
 """
 import argparse
+import gzip
 import hashlib
 import io
 import json
@@ -70,6 +71,9 @@ FLAVOR = 'bozo'
 TOP = 'Onimusha_Recomp_Bozo'
 # RecompLauncher's manifest (recomplauncher.com/sdk): at the repo's top, shipped at the zip's top.
 RECOMPLAUNCHER_JSON = 'recomplauncher.json'
+# The Linux release (--linux): <NAME>-<version>-linux.tar.gz, the same top folder, the launcher built for Linux.
+LINUX_SUFFIX = '-linux.tar.gz'
+LINUX_LAUNCHER = 'onimusha-launcher'
 VERSION_RE = re.compile(r'^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$')
 MSYS2_SOURCES = 'https://repo.msys2.org/mingw/sources/'
 # The launcher's font (launcher/CMakeLists.txt pins the same commit and hash).
@@ -815,6 +819,9 @@ class Release:
         return '_A test build: no changelog entry for %s._' % self.version
 
     def step_zip(self):
+        for d, _s, _n in list(os.walk(self.source)):  # Python's bytecode cache (pe_imports_of imports oni_build)
+            if os.path.basename(d) == '__pycache__':
+                rmtree(d)
         problems = [p for p in audit_tree(self.stage, allow_pe=True)]
         if problems:
             raise ReleaseError('the release folder holds what looks like game data:\n  ' + '\n  '.join(problems[:20]))
@@ -854,6 +861,11 @@ class Release:
             'Saves (the memory cards) and settings stay in `%APPDATA%\\Onimusha_Recomp`. The '
             'launcher offers future updates and rebuilds.',
             '',
+        ]
+        linux = self.linux_archive()
+        if linux:
+            lines += linux_download_lines(os.path.basename(linux), sha256_of_file_record(linux))
+        lines += [
             '## Build information', '',
             '- Code: %s (`%s`), BozoEngine %s' % (REPO, self.commit, self.engine_version),
             '- Build kit: GCC %s, CMake %s, Ninja %s (MSYS2 UCRT64), FFmpeg %s (LGPL, static), Python %s'
@@ -866,6 +878,9 @@ class Release:
                 sdig = f.read().split()[0]
             lines.append('- `%s-sources.zip`: %.1f MB, SHA-256 `%s`' % (self.name, os.path.getsize(self.sources_zip) / 1e6,
                                                                       sdig))
+        if linux:
+            lines.append('- `%s`: %.1f MB, SHA-256 `%s`' % (os.path.basename(linux), os.path.getsize(linux) / 1e6,
+                                                           sha256_of_file_record(linux)))
         lines += [
             '', '## Source code and licences', '',
             'The code is in the zip (`source\\`) and at the commit above: our own code and BozoEngine (the recompiler '
@@ -884,6 +899,11 @@ class Release:
         write_text(os.path.join(self.out, 'RELEASE_NOTES.md'), '\n'.join(lines))
         log('  RELEASE_NOTES.md (the changelog section for %s, the hashes, the source offer)' % self.version)
 
+    def linux_archive(self):
+        """The Linux release a run with --linux left in --out (with its .sha256), else None."""
+        path = os.path.join(self.out, linux_archive_name(self.version))
+        return path if os.path.isfile(path) and os.path.isfile(path + '.sha256') else None
+
     def pkg_version(self, name):
         info = self.manifest['toolchain']['msys2_packages'].get(name)
         return info['version'] if info else '?'
@@ -894,6 +914,11 @@ class Release:
             assets += [self.sources_zip, self.sources_zip + '.sha256']
         else:
             log('  WARNING: no %s: the GPL source would not be attached' % os.path.basename(self.sources_zip))
+        linux = self.linux_archive()
+        if linux:
+            assets += [linux, linux + '.sha256']
+        else:
+            log('  WARNING: no %s: the release would have no Linux download' % linux_archive_name(self.version))
         cmd = ['gh', 'release', 'create', 'v' + self.version, '--repo', REPO, '--draft', '--target', self.commit,
                '--title', '%s %s' % (NAME, self.version), '--notes-file', os.path.join(self.out, 'RELEASE_NOTES.md')]
         if '-' in self.version:
@@ -929,6 +954,13 @@ class Release:
             raise ReleaseError('%s:\n  %s' % (self.zip, '\n  '.join(problems[:40])))
         if not sha256_matches(self.zip):
             raise ReleaseError('%s does not match its .sha256' % self.zip)
+        linux = self.linux_archive()
+        if linux:
+            problems = verify_tar(linux)
+            if problems:
+                raise ReleaseError('%s:\n  %s' % (linux, '\n  '.join(problems[:40])))
+            if not sha256_matches(linux):
+                raise ReleaseError('%s does not match its .sha256' % linux)
         self.publish()
 
     def main(self):
@@ -952,6 +984,237 @@ class Release:
         if not self.args.keep_work:
             rmtree(self.work)
         log('done in %.0f s: %s' % (time.time() - t0, self.zip))
+
+
+class LinuxRelease(Release):
+    """--linux: <NAME>-<version>-linux.tar.gz, the Linux player's download. The same source/ as the zip's; a kit/ with
+    the libraries' sources (deps/: SDL3, Dear ImGui) and the same minimal static FFmpeg as the Windows kit's, built for
+    Linux (ffmpeg/, its source in sources/), the compiler, CMake, Ninja and Python being the system's; the launcher
+    built for Linux (onimusha-launcher); the licences and a README. Made on Linux (the release workflow's linux job)."""
+
+    def __init__(self, args):
+        super().__init__(args)
+        self.archive = os.path.join(self.out, linux_archive_name(self.version))
+        self.stage = os.path.join(self.out, self.name + '-linux')
+        self.source = os.path.join(self.stage, 'source')
+        self.kit = os.path.join(self.stage, 'kit')
+
+    def step_kit(self):
+        rmtree(self.kit)
+        if self.args.kit:
+            # A kit made by make_build_kit.py --linux --only deps --only ffmpeg (its .parts/ read for the manifest).
+            src = os.path.abspath(self.args.kit)
+            if not os.path.isfile(os.path.join(src, '.parts', 'ffmpeg.json')):
+                raise ReleaseError('%s is not a Linux kit (make_build_kit.py --linux --only deps --only ffmpeg)' % src)
+            link_tree(src, self.kit)
+        else:
+            run(self.kit_tool() + ['--out', self.kit, '--only', 'deps', '--only', 'ffmpeg', '--linux',
+                                   '--downloads', self.downloads, '--work', os.path.join(self.work, 'kit-work'),
+                                   '--jobs', str(self.args.jobs)])
+        parts = {}
+        for name in ('deps', 'ffmpeg'):
+            with open(os.path.join(self.kit, '.parts', name + '.json')) as f:
+                parts[name] = json.load(f)
+        rmtree(os.path.join(self.kit, '.parts'))
+        if '--target-os=linux' not in parts['ffmpeg'].get('configure', []):
+            raise ReleaseError('the kit\'s FFmpeg is not built for Linux (make_build_kit.py --linux)')
+        for need in ('deps/sdl3-src', 'deps/imgui-src', 'ffmpeg/lib/libavcodec.a', 'ffmpeg/lib/libavutil.a'):
+            if not os.path.exists(os.path.join(self.kit, *need.split('/'))):
+                raise ReleaseError('the Linux kit has no %s' % need)
+        # recomplauncher.json's prepare runs kit/python/python.exe on Windows and this on Linux: the system's python3.
+        write_text(os.path.join(self.kit, 'python3'), LINUX_PYTHON3)
+        os.chmod(os.path.join(self.kit, 'python3'), 0o755)
+        self.manifest = {'kit': NAME + ' build kit', 'kit_version': self.kit_version(), 'engine': 'BozoEngine',
+                         'platform': 'linux', 'made_from': self.commit,
+                         'layout': {'deps': '<name>-src FetchContent sources: sdl3, imgui',
+                                    'ffmpeg': 'static FFmpeg: avcodec (mpeg2video and ipu decoders, their parsers), '
+                                              'avutil; built for Linux, no assembly',
+                                    'sources': 'the FFmpeg tarball ffmpeg/ is built from (LGPL: its corresponding '
+                                               'source)',
+                                    'licenses': 'license files per component',
+                                    'python3': 'runs the system\'s python3 (RecompLauncher\'s prepare)'},
+                         'deps': parts['deps'], 'ffmpeg': parts['ffmpeg']}
+        # The same pins as the Windows kit's (this commit's make_build_kit.py).
+        text = open(os.path.join(self.source, 'tools', 'make_build_kit.py'), encoding='utf-8').read()
+        pinned = re.search(r"^FFMPEG = \{\s*'version': '([^']+)'", text, re.M)
+        if not pinned or pinned.group(1) != parts['ffmpeg']['version']:
+            raise ReleaseError('the kit\'s FFmpeg %s is not the one this commit pins' % parts['ffmpeg']['version'])
+        for name, info in parts['deps'].items():
+            if not re.search(r"'name': '%s',[^}]*'sha256': '%s'" % (re.escape(name), re.escape(info['sha256'])), text):
+                raise ReleaseError('the kit\'s %s %s is not the one this commit pins' % (name, info['version']))
+        with open(os.path.join(self.kit, 'kit_manifest.json'), 'w') as f:
+            json.dump(self.manifest, f, indent=1)
+        self.prune_kit_deps()
+        log('  kit (Linux: the libraries\' sources and FFmpeg): %.1f MB' % (dir_size(self.kit) / 1e6))
+
+    def kit_version(self):
+        text = open(os.path.join(self.source, 'tools', 'make_build_kit.py'), encoding='utf-8').read()
+        m = re.search(r'^KIT_VERSION = (\d+)', text, re.M)
+        return int(m.group(1)) if m else None
+
+    def step_launcher(self):
+        build = os.path.join(self.work, 'launcher-build')
+        rmtree(build)
+        deps = os.path.join(self.kit, 'deps')
+        logf = os.path.join(self.work, 'launcher.log')
+        cmake = shutil.which('cmake')
+        if not cmake or not shutil.which('ninja'):
+            raise ReleaseError('the Linux launcher needs cmake and ninja on the PATH')
+        run([cmake, '-S', os.path.join(self.source, 'launcher'), '-B', build, '-G', 'Ninja',
+             '-DCMAKE_BUILD_TYPE=Release', '-DFETCHCONTENT_FULLY_DISCONNECTED=ON',
+             '-DFETCHCONTENT_SOURCE_DIR_SDL3=' + os.path.join(deps, 'sdl3-src'),
+             '-DFETCHCONTENT_SOURCE_DIR_IMGUI=' + os.path.join(deps, 'imgui-src'),
+             '-DLAUNCHER_FONT_DIR=' + self.font_dir(),
+             '-DLAUNCHER_VERSION=' + self.version, '-DLAUNCHER_COMMIT=' + self.commit], logfile=logf)
+        run([cmake, '--build', build, '-j', str(self.args.jobs)], logfile=logf)
+        exe = os.path.join(build, LINUX_LAUNCHER)
+        if not os.path.isfile(exe):
+            raise ReleaseError('the launcher build made no %s' % exe)
+        dest = os.path.join(self.stage, LINUX_LAUNCHER)
+        strip = shutil.which('strip')
+        if strip:
+            run([strip, '-o', dest, exe], logfile=logf)
+        else:
+            shutil.copy2(exe, dest)
+        os.chmod(dest, 0o755)
+        self.launcher_fonts = os.path.join(build, 'fonts')
+        libs = linked_libraries(dest)
+        log('  %s: %.1f MB, needs %s' % (LINUX_LAUNCHER, os.path.getsize(dest) / 1e6, ', '.join(libs) or '?'))
+
+    def step_licenses(self):
+        lic = os.path.join(self.stage, 'LICENSES')
+        rmtree(lic)
+        for name, src in (('Onimusha_Recomp', os.path.join(self.source, 'LICENSE')),
+                          ('BozoEngine', os.path.join(self.source, ENGINE_DIR, 'LICENSE')),
+                          ('TMB_Recomp', os.path.join(self.source, 'launcher', 'LICENSE'))):
+            if not os.path.isfile(src):
+                raise ReleaseError('%s has no LICENSE at this commit (%s)' % (name, src))
+            os.makedirs(os.path.join(lic, name))
+            shutil.copy2(src, os.path.join(lic, name, 'LICENSE'))
+        # The kit's components' own licence folders (make_build_kit: deps/<name>, ffmpeg).
+        shutil.copytree(os.path.join(self.kit, 'licenses'), os.path.join(lic, 'kit'))
+        os.makedirs(os.path.join(lic, 'launcher-font-exo2'))
+        shutil.copy2(os.path.join(self.font_dir(), 'OFL.txt'), os.path.join(lic, 'launcher-font-exo2', 'OFL.txt'))
+        write_text(os.path.join(lic, 'README.txt'), LINUX_LICENSES_README.format(name=self.name))
+        log('  LICENSES: %d files' % sum(len(f) for _d, _s, f in os.walk(lic)))
+
+    def step_readme(self):
+        write_text(os.path.join(self.stage, 'README.txt'),
+                   LINUX_README.format(version=self.version, name=self.name, repo=REPO,
+                                       archive=os.path.basename(self.archive)))
+        text = self.changelog_text()
+        if text is not None:
+            text = text.replace('\r\n', '\n')
+            if changelog_section(text, self.version) is None and self.args.allow_missing_changelog:
+                at = text.find('\n## ')
+                at = at + 1 if at >= 0 else len(text)
+                text = text[:at] + '## [%s] - test build\n\n%s\n\n' % (self.version, self.changelog_section) + text[at:]
+            write_text(os.path.join(self.stage, 'CHANGELOG.md'), text)
+        manifest = git('show', '%s:%s' % (self.commit, RECOMPLAUNCHER_JSON), binary=True)
+        with open(os.path.join(self.stage, RECOMPLAUNCHER_JSON), 'wb') as f:
+            f.write(manifest)
+
+    def step_tar(self):
+        for d, _s, names in os.walk(self.source):  # Python's bytecode cache, never shipped
+            if os.path.basename(d) == '__pycache__':
+                rmtree(d)
+        problems = [p for p in audit_tree(self.stage, allow_pe=True)
+                    if not p.startswith(tuple(n + ':' for n in LINUX_PROGRAMS))]
+        if problems:
+            raise ReleaseError('the release folder holds what looks like game data:\n  ' + '\n  '.join(problems[:20]))
+        t = time.time()
+        tar_dir(self.stage, self.archive, TOP, self.commit_date)
+        problems = verify_tar(self.archive)
+        if problems:
+            raise ReleaseError('%s:\n  %s' % (self.archive, '\n  '.join(problems[:40])))
+        digest = write_sha256(self.archive)
+        with tarfile.open(self.archive) as tf:
+            n = len(tf.getmembers())
+        log('  %s: %d entries, %.1f MB (unpacked %.1f MB), %.0f s, SHA-256 %s'
+            % (os.path.basename(self.archive), n, os.path.getsize(self.archive) / 1e6, dir_size(self.stage) / 1e6,
+               time.time() - t, digest))
+
+    def main(self):
+        os.makedirs(self.work, exist_ok=True)
+        log('%s from %s' % (os.path.basename(self.archive), self.commit))
+        self.changelog_section = self.changelog()
+        t0 = time.time()
+        for name, fn in (('export', self.step_export), ('kit', self.step_kit), ('launcher', self.step_launcher),
+                         ('licenses', self.step_licenses), ('readme', self.step_readme), ('tar', self.step_tar)):
+            log('[%s]' % name)
+            t = time.time()
+            fn()
+            log('  %.1f s' % (time.time() - t))
+        if not self.args.keep_work:
+            rmtree(self.work)
+        log('done in %.0f s: %s' % (time.time() - t0, self.archive))
+
+
+def linked_libraries(path):
+    """The shared libraries an ELF program needs (its DT_NEEDED entries, from readelf), or [] without readelf."""
+    readelf = shutil.which('readelf')
+    if not readelf:
+        return []
+    out = subprocess.run([readelf, '-d', path], stdout=subprocess.PIPE, universal_newlines=True).stdout
+    return re.findall(r'\(NEEDED\)\s+Shared library: \[([^\]]+)\]', out)
+
+
+def tar_dir(folder, path, top, mtime):
+    """A reproducible .tar.gz of folder under top/: entries sorted, every time mtime, owner root, modes 755 / 644
+    (755 for what is executable in folder), no link, gzip without a name or time."""
+    entries = []
+    for dirpath, dirnames, filenames in os.walk(folder):
+        dirnames.sort()
+        rel_dir = os.path.relpath(dirpath, folder).replace('\\', '/')
+        rel_dir = '' if rel_dir == '.' else rel_dir
+        entries.append((rel_dir, dirpath, True))
+        for n in sorted(filenames):
+            entries.append(((rel_dir + '/' if rel_dir else '') + n, os.path.join(dirpath, n), False))
+    entries.sort(key=lambda e: e[0])
+    with open(path, 'wb') as raw, gzip.GzipFile(filename='', mode='wb', fileobj=raw, mtime=0) as gz, \
+            tarfile.open(fileobj=gz, mode='w', format=tarfile.PAX_FORMAT) as tf:
+        for rel, full, is_dir in entries:
+            if os.path.islink(full):
+                raise ReleaseError('%s is a link: a release holds none' % full)
+            info = tarfile.TarInfo(top + ('/' + rel if rel else ''))
+            info.mtime, info.uid, info.gid, info.uname, info.gname = mtime, 0, 0, '', ''
+            if is_dir:
+                info.type, info.mode = tarfile.DIRTYPE, 0o755
+                tf.addfile(info)
+            else:
+                info.size = os.path.getsize(full)
+                info.mode = 0o755 if os.stat(full).st_mode & 0o111 else 0o644
+                with open(full, 'rb') as f:
+                    tf.addfile(info, f)
+
+
+def linux_archive_name(version):
+    return '%s-%s%s' % (NAME, version, LINUX_SUFFIX)
+
+
+def sha256_of_file_record(path):
+    with open(path + '.sha256') as f:
+        return f.read().split()[0]
+
+
+def linux_download_lines(archive, digest):
+    return [
+        '## Linux', '',
+        '1. `%s` below. Check it: `sha256sum %s` must print' % (archive, archive), '',
+        '   ```', '   %s' % digest, '   ```', '',
+        '2. Install what the build needs (GCC, CMake, Ninja, pkg-config, Python 3, the X11/Wayland, OpenGL and audio '
+        'development files; FFmpeg comes with the download). On Debian or Ubuntu:', '',
+        '   ```', '   %s' % LINUX_APT, '   ```', '',
+        '   The launcher names the packages for Fedora, Arch and openSUSE when one is missing.',
+        '3. `tar xzf %s`, then run `%s/%s`, select your disc image, **Prepare the game**, **Play**.'
+        % (archive, TOP, LINUX_LAUNCHER), '',
+        'Saves and settings are in `~/.local/share/onimusha-recomp`.', '']
+
+
+LINUX_APT = ('sudo apt install build-essential cmake ninja-build pkg-config python3 libx11-dev libxext-dev '
+             'libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxtst-dev libxfixes-dev libxkbcommon-dev '
+             'libwayland-dev libdecor-0-dev libegl-dev libgl-dev libpipewire-0.3-dev libpulse-dev libasound2-dev '
+             'libudev-dev')
 
 
 CHANGELOG_HEADING = re.compile(r'^##[ \t]+\[?([^\]\s]+)\]?(.*)$', re.M)
@@ -993,6 +1256,8 @@ def verify_zip(path, top=TOP):
                 continue
             if game_name(rel) or (rel.lower().endswith(GAME_EXTENSIONS) and not allowed_extension(rel)):
                 problems.append('%s: named like a file of the game' % n)
+            if rel.endswith('.pyc'):
+                problems.append('%s: Python bytecode' % n)
             with zf.open(info) as f:
                 head = f.read(0x8006)
             if head[:4] == b'\x7fELF':
@@ -1006,6 +1271,64 @@ def verify_zip(path, top=TOP):
                      'kit/deps/sdl3-src/CMakeLists.txt', 'kit/deps/imgui-src/imgui.cpp'):
             if '%s/%s' % (top, need) not in names:
                 problems.append('%s/%s is missing' % (top, need))
+    return problems
+
+
+# kit/python3 (Linux): what recomplauncher.json's prepare runs after kit/python/python.exe, the system's python3.
+LINUX_PYTHON3 = '''#!/bin/sh
+# The system's Python 3, for recomplauncher.json's prepare (Windows: kit/python/python.exe).
+exec python3 "$@"
+'''
+
+# The ELF programs a Linux release carries: its launcher.
+LINUX_PROGRAMS = (LINUX_LAUNCHER,)
+
+LINUX_REQUIRED = (LINUX_LAUNCHER, 'README.txt', 'CHANGELOG.md', RECOMPLAUNCHER_JSON, 'kit/python3',
+                  'LICENSES/Onimusha_Recomp/LICENSE', 'LICENSES/BozoEngine/LICENSE', 'LICENSES/TMB_Recomp/LICENSE',
+                  'source/VERSION', 'source/release.ini', 'kit/kit_manifest.json', 'source/tools/oni_build.py',
+                  'source/BozoEngine/CMakeLists.txt', 'kit/deps/sdl3-src/CMakeLists.txt', 'kit/deps/imgui-src/imgui.cpp',
+                  'kit/ffmpeg/lib/libavcodec.a', 'kit/ffmpeg/lib/libavutil.a', 'kit/licenses/ffmpeg/COPYING.LGPLv2.1')
+
+
+def verify_tar(path, top=TOP):
+    """The Linux release audited as verify_zip audits the zip: one top folder, only files and folders, no game file,
+    no ELF but the launcher, no Python bytecode, the files a Linux release must have."""
+    problems = []
+    with tarfile.open(path) as tf:
+        members = tf.getmembers()
+        names = set()
+        tops = set(m.name.split('/', 1)[0] for m in members)
+        if tops != {top}:
+            problems.append('the archive\'s top folders are %s, expected %s only' % (sorted(tops), top))
+        for m in members:
+            n = m.name
+            rel = n.split('/', 1)[1] if '/' in n else ''
+            names.add(rel)
+            if not (m.isfile() or m.isdir()):
+                problems.append('%s: not a file or a folder' % n)
+                continue
+            if n.startswith('/') or '..' in n.split('/'):
+                problems.append('%s: an absolute or parent path' % n)
+            if rel.lower().startswith('source/ps2recomp/'):
+                problems.append('%s: retired runtime in a BozoEngine-only release' % n)
+            if m.isdir():
+                if rel and game_name(rel + '/'):
+                    problems.append('%s: a generated / game folder' % n)
+                continue
+            if rel.endswith('.pyc'):
+                problems.append('%s: Python bytecode' % n)
+            if game_name(rel) or (rel.lower().endswith(GAME_EXTENSIONS) and not allowed_extension(rel)):
+                problems.append('%s: named like a file of the game' % n)
+            head = tf.extractfile(m).read(0x8006)
+            if head[:4] == b'\x7fELF' and rel not in LINUX_PROGRAMS:
+                problems.append('%s: an ELF file' % n)
+            if len(head) >= 0x8006 and head[0x8001:0x8006] == b'CD001':
+                problems.append('%s: an ISO9660 volume' % n)
+        for need in LINUX_REQUIRED:
+            if need not in names:
+                problems.append('%s/%s is missing' % (top, need))
+        if not any(n.startswith('kit/sources/ffmpeg-') for n in names):
+            problems.append('%s/kit/sources has no FFmpeg tarball (the LGPL source of kit/ffmpeg)' % top)
     return problems
 
 
@@ -1168,6 +1491,83 @@ Un projet de fans non officiel, ni affilié ni approuvé par Capcom.
 Version {version}
 """
 
+LINUX_LICENSES_README = """{name} (Linux): licences
+
+Onimusha_Recomp/LICENSE   Onimusha_Recomp's own code in source/ (MIT)
+TMB_Recomp/LICENSE        TMB launcher and offline build/release tools (MIT)
+BozoEngine/LICENSE        BozoEngine, the recompiler and runtime in source/BozoEngine (MIT)
+kit/                      the kit's components: deps/<name> (SDL3, Dear ImGui: compiled into the game and the
+                          launcher, their sources in kit/deps) and ffmpeg/ (FFmpeg, LGPL-2.1-or-later: the static
+                          libraries in kit/ffmpeg, their source in kit/sources)
+launcher-font-exo2/       the launcher's font, Exo 2 (SIL Open Font License 1.1)
+
+The compiler, CMake, Ninja and Python are your system's.
+Onimusha: Warlords is (c) CAPCOM CO., LTD. Nothing of the game is in this download.
+"""
+
+LINUX_README = """Onimusha: Warlords - PC port ({name}, Linux)
+by The Bozos (boubou666 & Arzaroth)
+
+What this is
+  A native PC version of Onimusha: Warlords (PS2), built on your own PC from YOUR OWN disc.
+  Nothing of the game is in this download: no game files, no code taken from the game.
+  Requires a 64-bit Linux with X11 or Wayland, OpenGL 3.3, and an AVX2 and FMA capable CPU.
+  You need a disc image of the North American release (SLUS-20018): a .iso, or a .bin with its .cue.
+  Other releases are not supported.
+
+Before you start: check the download
+      sha256sum {archive}
+  The hash printed must be the same as on the release page (and in {archive}.sha256).
+
+What the build needs
+  GCC (C++20), CMake 3.21 or newer, Ninja, pkg-config, Python 3, and the development files of X11 or Wayland,
+  OpenGL (EGL or GLX) and PipeWire, PulseAudio or ALSA. FFmpeg comes with this download. On Debian or Ubuntu:
+      sudo apt install build-essential cmake ninja-build pkg-config python3 libx11-dev libxext-dev \\
+          libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxtst-dev libxfixes-dev libxkbcommon-dev \\
+          libwayland-dev libdecor-0-dev libegl-dev libgl-dev libpipewire-0.3-dev libpulse-dev libasound2-dev \\
+          libudev-dev
+  On Fedora, Arch or openSUSE, "Prepare the game" names the packages to install when one is missing.
+  The disc picker uses your desktop's file dialog (xdg-desktop-portal) or zenity.
+
+Install
+  1. tar xzf {archive} wherever you like, with about 10 GB free: that makes Onimusha_Recomp_Bozo/.
+     Keep the folders together: onimusha-launcher, source/ and kit/.
+  2. Run Onimusha_Recomp_Bozo/onimusha-launcher.
+  3. Click "Select your disc image..." and pick your USA disc image.
+  4. Click "Prepare the game". It takes a few minutes to a quarter of an hour, once. You can stop it; it continues
+     later.
+  5. Click "Play". In the game, F2 opens the settings (video, controls, save states, cheats).
+  Without the launcher: python3 source/tools/oni_build.py --disc <your image> --out build --game game, then
+  game/play_onimusha.sh.
+
+In the game
+  F2 settings, F5 / F7 save and load a save state, F11 full screen, F12 a screenshot, ` (held) fast forward.
+  A gamepad works as the PS2 pad; its middle button opens the settings.
+
+Your saves and settings
+  The game's own saves (its memory cards, mc0 and mc1), settings, save states and screenshots:
+  ~/.local/share/onimusha-recomp (the launcher's Maintenance tab opens it). They stay when you update.
+
+Updates
+  The launcher tells you when a new version is out (Settings: turn that check off; it only asks GitHub for the
+  latest version number), and its Update button installs it. Or extract the new archive where you extracted this
+  one and click "Rebuild now": only what changed is built again. Your saves stay.
+
+Uninstall
+  Delete this folder, and ~/.local/share/onimusha-recomp to remove your saves and settings too.
+
+Help
+  https://github.com/{repo}/issues
+  When preparing fails, the launcher's "Copy details" button copies what we need to know.
+
+Licences and source code: LICENSES/. Our code is MIT, and so is BozoEngine, the recompiler and runtime it is built
+on. FFmpeg (kit/ffmpeg) is LGPL-2.1-or-later, its source in kit/sources.
+Onimusha: Warlords (c) CAPCOM CO., LTD. 2001.
+An unofficial fan project, not affiliated with or endorsed by Capcom.
+
+Version {version}
+"""
+
 
 def main():
     ap = argparse.ArgumentParser(description='Makes the Onimusha_Recomp release zip (see the docstring).')
@@ -1191,11 +1591,14 @@ def main():
                     'CHANGELOG.md has no section for the version (never for a real release)')
     ap.add_argument('--check-changelog', action='store_true', help='only print CHANGELOG.md\'s section for the version '
                     '(--version or the commit\'s tag) at the commit; exit 1 when it is missing')
-    ap.add_argument('--verify-zip', metavar='ZIP', help='only audit a release zip (no game file, the expected files)')
+    ap.add_argument('--verify-zip', metavar='ZIP', help='only audit a release zip or Linux .tar.gz (no game file, the '
+                    'expected files)')
+    ap.add_argument('--linux', action='store_true', help='the Linux release (<name>-linux.tar.gz) instead of the zip, '
+                    'made on Linux')
     args = ap.parse_args()
     try:
         if args.verify_zip:
-            problems = verify_zip(args.verify_zip)
+            problems = (verify_tar if args.verify_zip.endswith('.tar.gz') else verify_zip)(args.verify_zip)
             if problems:
                 raise ReleaseError('%s:\n  %s' % (args.verify_zip, '\n  '.join(problems[:40])))
             log('%s: no game file, the expected files present' % args.verify_zip)
@@ -1223,7 +1626,7 @@ def main():
         if args.publish_only:
             Release(args).publish_made()
             return
-        Release(args).main()
+        (LinuxRelease if args.linux else Release)(args).main()
     except ReleaseError as e:
         sys.exit('make_release: %s' % e)
 

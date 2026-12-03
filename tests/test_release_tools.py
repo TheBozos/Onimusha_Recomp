@@ -14,6 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
+import apply_update
 import make_release
 import make_build_kit
 import oni_build
@@ -250,6 +251,124 @@ class ReleaseTests(unittest.TestCase):
                 archive.writestr('Onimusha_Recomp_Bozo/source/hidden.dat', b'\x7fELF' + b'\0' * 100)
             self.assertTrue(any('an ELF file' in error for error in make_release.verify_zip(path)))
 
+    def linux_release(self, folder, extra=()):
+        stage = Path(folder) / 'stage'
+        for name in make_release.LINUX_REQUIRED + ('kit/sources/ffmpeg-9.0.2.tar.xz',):
+            file = stage / name
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(b'\x7fELF launcher' if name == make_release.LINUX_LAUNCHER else b'version = 0.1.1\n')
+        (stage / make_release.LINUX_LAUNCHER).chmod(0o755)
+        for name, data in extra:
+            (stage / name).parent.mkdir(parents=True, exist_ok=True)
+            (stage / name).write_bytes(data)
+        path = Path(folder) / 'Onimusha_Recomp-0.1.1-linux.tar.gz'
+        make_release.tar_dir(str(stage), str(path), make_release.TOP, 1700000000)
+        return path
+
+    def test_linux_release_has_one_folder_the_launcher_and_no_other_elf(self):
+        with tempfile.TemporaryDirectory() as folder:
+            good = self.linux_release(folder)
+            self.assertEqual(make_release.verify_tar(str(good)), [])
+            with tarfile.open(good) as tf:
+                if sys.platform != 'win32':
+                    self.assertEqual(tf.getmember('Onimusha_Recomp_Bozo/onimusha-launcher').mode, 0o755)
+                self.assertEqual(tf.getmember('Onimusha_Recomp_Bozo/README.txt').mode, 0o644)
+            bad = self.linux_release(folder, [('source/tool', b'\x7fELF other'), ('game/SLUS_200.18', b'x'),
+                                              ('source/tools/__pycache__/oni_build.cpython-314.pyc', b'\0')])
+            problems = make_release.verify_tar(str(bad))
+            self.assertTrue(any('source/tool: an ELF file' in p for p in problems), problems)
+            self.assertTrue(any('SLUS_200.18' in p for p in problems), problems)
+            self.assertTrue(any('Python bytecode' in p for p in problems), problems)
+
+    def test_linux_release_is_reproducible(self):
+        with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
+            self.assertEqual(self.linux_release(a).read_bytes(), self.linux_release(b).read_bytes())
+
+    def test_linux_release_needs_ffmpeg_and_its_source(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = self.linux_release(folder)
+            with tarfile.open(path) as tf:
+                names = [m.name for m in tf.getmembers()]
+            self.assertIn('Onimusha_Recomp_Bozo/kit/ffmpeg/lib/libavcodec.a', names)
+            stage = Path(folder) / 'stage'
+            (stage / 'kit/sources/ffmpeg-9.0.2.tar.xz').unlink()
+            (stage / 'kit/ffmpeg/lib/libavutil.a').unlink()
+            make_release.tar_dir(str(stage), str(path), make_release.TOP, 1700000000)
+            problems = make_release.verify_tar(str(path))
+            self.assertTrue(any('no FFmpeg tarball' in p for p in problems), problems)
+            self.assertTrue(any('libavutil.a is missing' in p for p in problems), problems)
+
+    def test_update_installs_a_linux_release_with_its_launcher_executable(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = self.linux_release(folder)
+            make_release.write_sha256(str(path))
+            install = Path(folder) / 'install'
+            (install / 'game').mkdir(parents=True)
+            (install / 'game/keep.txt').write_bytes(b'player')
+            out = subprocess.run([sys.executable, '-I', str(ROOT / 'tools/apply_update.py'), '--zip', str(path),
+                                  '--sha256', str(path) + '.sha256', '--version', '0.1.1', '--install', str(install),
+                                  '--keep-zip'], stdout=subprocess.PIPE, universal_newlines=True)
+            self.assertEqual(out.returncode, 0, out.stdout)
+            self.assertIn('done 0.1.1', out.stdout)
+            self.assertTrue(os.access(install / 'onimusha-launcher', os.X_OK) or sys.platform == 'win32')
+            self.assertEqual((install / 'game/keep.txt').read_bytes(), b'player')
+
+    def test_update_refuses_a_link_in_a_linux_release(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'linked.tar.gz'
+            with tarfile.open(path, 'w:gz') as tf:
+                link = tarfile.TarInfo('Onimusha_Recomp_Bozo/source/escape')
+                link.type, link.linkname = tarfile.SYMTYPE, '/etc'
+                tf.addfile(link)
+            with self.assertRaises(apply_update.UpdateError):
+                apply_update.Archive(str(path))
+
+    def test_the_launcher_downloads_the_archive_the_release_makes(self):
+        main = (ROOT / 'launcher' / 'src' / 'main.cpp').read_text(encoding='utf-8')
+        self.assertIn('"Onimusha_Recomp-" + version + "' + make_release.LINUX_SUFFIX + '"', main)
+        self.assertIn('"Onimusha_Recomp-" + version + "-' + make_release.FLAVOR + '.zip"', main)
+        self.assertIn('OUTPUT_NAME "%s"' % make_release.LINUX_LAUNCHER,
+                      (ROOT / 'launcher' / 'CMakeLists.txt').read_text(encoding='utf-8'))
+        self.assertIn("'%s'" % make_release.LINUX_LAUNCHER,
+                      (ROOT / 'tools' / 'apply_update.py').read_text(encoding='utf-8'))
+
+
+class LinuxBuildTests(unittest.TestCase):
+    def test_missing_tools_are_named_with_the_distribution_command(self):
+        with patch.object(oni_build.shutil, 'which', lambda name, **_k: None if name == 'ninja' else '/usr/bin/' + name), \
+                patch.object(oni_build.subprocess, 'run', lambda cmd, **_k: SimpleNamespace(
+                    returncode=1 if cmd[-1] in ('x11', 'wayland-client') else 0)):
+            missing = oni_build.linux_missing()
+        self.assertEqual(missing, ['ninja', 'X11 or Wayland (x11 or wayland-client)'])
+        with patch.object(oni_build, 'linux_family', lambda: 'fedora'):
+            self.assertIn('sudo dnf install', oni_build.linux_missing_message(missing))
+        with patch.object(oni_build, 'linux_family', lambda: None):
+            self.assertIn('sudo apt install', oni_build.linux_missing_message(missing))
+        # The kit brings FFmpeg: no distribution's FFmpeg package is asked for.
+        for command in oni_build.LINUX_PACKAGES.values():
+            self.assertNotIn('ffmpeg', command)
+            self.assertNotIn('libav', command)
+
+    def test_a_linux_kit_gives_the_libraries_sources_and_ffmpeg_and_keeps_the_system_toolchain(self):
+        with tempfile.TemporaryDirectory() as folder:
+            kit = Path(folder) / 'kit'
+            (kit / 'deps').mkdir(parents=True)
+            (kit / 'ffmpeg').mkdir()
+            (kit / 'kit_manifest.json').write_text('{"platform": "linux"}')
+            args = SimpleNamespace(out=str(Path(folder) / 'out'), game=None, toolchain=None, fetch_cache=None,
+                                   debug_info=None, kit=str(kit), no_kit=False, disc=None, engine=None)
+            build = oni_build.Build(args)
+            self.assertEqual(build.kit, str(kit))
+            self.assertIsNone(args.toolchain)
+            self.assertEqual(build.ffmpeg_root, str(kit / 'ffmpeg'))
+            self.assertEqual(args.fetch_cache, str(kit / 'deps'))
+
+    def test_the_linux_ffmpeg_is_configured_as_the_windows_one(self):
+        win, linux = make_build_kit.FFMPEG_CONFIGURE, make_build_kit.FFMPEG_CONFIGURE_LINUX
+        self.assertEqual(set(win) - set(linux), {'--target-os=mingw32', '--windres=windres', '--enable-w32threads'})
+        self.assertEqual(set(linux) - set(win), {'--target-os=linux', '--enable-pthreads', '--enable-pic'})
+        self.assertIn('--disable-x86asm', linux)  # the same C code on both systems
+
 
 
 class DiscBuildTests(unittest.TestCase):
@@ -374,8 +493,11 @@ class RecompLauncherTests(unittest.TestCase):
         # (redump.org/disc/3769).
         self.assertEqual(disc['dumps'], [{'name': 'USA', 'size': 4043276288, 'crc32': 'f8ff73be'}])
         prepare, start = m['prepare'], m['start']
-        self.assertEqual(prepare['program'], ['kit/python/python.exe'])
+        # Windows: the kit's Python; Linux: kit/python3, the system's (the first that exists runs).
+        self.assertEqual(prepare['program'], ['kit/python/python.exe', 'kit/python3'])
         self.assertIn('kit/python/python.exe', REQUIRED)
+        self.assertIn('kit/python3', make_release.LINUX_REQUIRED)
+        self.assertTrue(make_release.LINUX_PYTHON3.startswith('#!/bin/sh'))
         self.assertIn('{install}/source/tools/oni_build.py', prepare['args'])
         self.assertIn('source/tools/oni_build.py', REQUIRED)
         # The disc as one argument: RecompLauncher leaves it out when the player's copy is gone (keeps_copy).
@@ -387,7 +509,8 @@ class RecompLauncherTests(unittest.TestCase):
             self.assertIn(flag, help_text)
         self.assertIn('--progress-lines', prepare['args'])
         self.assertEqual(prepare['done'], ['{install}/game/built_from.ini'])
-        self.assertEqual(start['program'], ['game/' + oni_build.GAME_EXE + '.exe'])
+        self.assertEqual(start['program'], ['game/' + oni_build.GAME_EXE + '.exe', 'game/' + oni_build.GAME_EXE])
+        self.assertEqual(set(m['system']), {'windows', 'linux'})
         # The game folder holds the prepared ELF (oni.elf, what Play Onimusha.cmd starts), not the disc's SLUS_200.18.
         self.assertEqual(start['args'], ['--elf', '{install}/game/oni.elf', '--iso', '{install}/game/disc.iso'])
         self.assertIn("'oni.elf'", (ROOT / 'tools' / 'oni_build.py').read_text(encoding='utf-8'))
