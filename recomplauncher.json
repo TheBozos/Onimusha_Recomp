@@ -13,7 +13,7 @@
     }
   ],
   "prepare": {
-    "program": ["kit/python/python.exe"],
+    "program": ["kit/python/python.exe", "kit/python3"],
     "args": ["-I", "-X", "utf8", "{install}/source/tools/oni_build.py", "--disc={input:game}",
              "--out", "{install}/build", "--game", "{install}/game", "--progress-lines"],
     "label": "Building the game from your disc",
@@ -21,7 +21,7 @@
     "keeps_copy": true
   },
   "start": {
-    "program": ["game/onimusha.exe"],
+    "program": ["game/onimusha.exe", "game/onimusha"],
     "args": ["--elf", "{install}/game/oni.elf", "--iso", "{install}/game/disc.iso"],
     "env": { "PS2X_USER_DIR": "{data}" }
   },
@@ -127,5 +127,8 @@
     { "id": "logs", "label": "Logs", "help": "The game's logs, for a bug report.", "open": "logs" }
   ],
   "looks": { "graphics": "opengl" },
-  "system": { "windows": { "version": "10", "graphics": { "opengl": "3.3" } } }
+  "system": {
+    "windows": { "version": "10", "graphics": { "opengl": "3.3" } },
+    "linux": { "graphics": { "opengl": "3.3" } }
+  }
 }

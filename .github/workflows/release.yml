@@ -1,5 +1,9 @@
 # Build the TMB-style offline launcher distribution on a version tag. The workflow creates a draft;
 # publish it after the player/disc and archive checks in docs/RELEASE_CHECKLIST.md.
+#
+# The linux job makes Onimusha_Recomp-<version>-linux.tar.gz (folder Onimusha_Recomp_Bozo: the Linux launcher, the code,
+# the libraries' sources and the kit's FFmpeg built for Linux; make_release.py --linux) on the oldest supported Ubuntu,
+# so the launcher runs on older glibc. Then the build job makes the Windows zip and attaches both to the draft.
 name: Release
 
 on:
@@ -28,8 +32,102 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  linux:
+    if: github.event_name != 'release'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    env:
+      TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || (github.event_name == 'push' && github.ref_name || '') }}
+      TEST_VERSION: ${{ inputs.version }}
+    steps:
+      - name: Version from the tag (or a test build's)
+        run: |
+          set -eu
+          if [ -n "$TAG" ]; then
+            echo "VERSION=${TAG#v}" >> "$GITHUB_ENV"
+            echo "TEST_BUILD=" >> "$GITHUB_ENV"
+          else
+            echo "VERSION=${TEST_VERSION:-0.0.0-test.$GITHUB_RUN_NUMBER}" >> "$GITHUB_ENV"
+            echo "TEST_BUILD=1" >> "$GITHUB_ENV"
+          fi
+          echo "WORK=$RUNNER_TEMP/oni" >> "$GITHUB_ENV"
+
+      - name: Check out the tag or the branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG != '' && format('refs/tags/{0}', env.TAG) || '' }}
+          persist-credentials: false
+
+      - name: Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+
+      - name: The build tools (FFmpeg, the launcher) and SDL3's video and audio development files
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q cmake ninja-build g++ pkg-config libx11-dev libxext-dev \
+            libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxtst-dev libxfixes-dev libxkbcommon-dev libwayland-dev \
+            wayland-protocols libdecor-0-dev libegl-dev libgl-dev libgles-dev libpipewire-0.3-dev libpulse-dev \
+            libasound2-dev libudev-dev libdbus-1-dev libibus-1.0-dev
+
+      - name: Cache the downloads (FFmpeg, SDL3, ImGui, the font, the BozoEngine release)
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/oni/downloads
+          key: oni-linux-downloads-${{ hashFiles('tools/make_build_kit.py', 'tools/make_release.py', 'cmake/bozo_engine.json') }}
+          restore-keys: oni-linux-downloads-
+
+      - name: Make the Linux release (.tar.gz, .sha256)
+        run: |
+          set -eu
+          if [ -n "$TEST_BUILD" ]; then extra="--allow-missing-changelog"; else extra=""; fi
+          python tools/make_release.py --linux --version "$VERSION" --out "$WORK/release" \
+            --downloads "$WORK/downloads" $extra
+
+      - name: Smoke checks (no game data anywhere)
+        run: |
+          set -eu
+          rel="$WORK/release"
+          name="Onimusha_Recomp-$VERSION-linux.tar.gz"
+          python tools/make_release.py --verify-zip "$rel/$name"
+          (cd "$rel" && sha256sum -c "$name.sha256")
+          t="$WORK/smoke/Jérôme Games"
+          rm -rf "$t" && mkdir -p "$t/user"
+          tar xzf "$rel/$name" -C "$t"
+          app="$t/Onimusha_Recomp_Bozo"
+          # The kit's FFmpeg links with the system's compiler and has the decoders the game uses.
+          printf '#include <libavcodec/avcodec.h>\nint main(void) { return !(avcodec_find_decoder(AV_CODEC_ID_IPU) && avcodec_find_decoder(AV_CODEC_ID_MPEG2VIDEO)); }\n' > "$t/ff.c"
+          gcc "$t/ff.c" -I"$app/kit/ffmpeg/include" -L"$app/kit/ffmpeg/lib" -lavcodec -lavutil -lm -lpthread -o "$t/ff"
+          "$t/ff"
+          head -c 1048576 /dev/zero > "$t/not_a_disc.iso"
+          if python3 -I -X utf8 "$app/source/tools/oni_build.py" --check --disc "$t/not_a_disc.iso" > "$t/check.txt" 2>&1; then
+            cat "$t/check.txt"; echo "::error::oni_build --check accepted a file of zeros"; exit 1
+          fi
+          cat "$t/check.txt"
+          grep -q "is not an ISO9660 disc image" "$t/check.txt"
+          "$app/onimusha-launcher" --version
+          if ! PS2X_USER_DIR="$t/user" "$app/onimusha-launcher" --self-check "$t/not_a_disc.iso" --report "$t/self-check.txt"; then
+            cat "$t/self-check.txt"; echo "::error::the launcher's self-check failed"; exit 1
+          fi
+          cat "$t/self-check.txt"
+          grep -q "^version $VERSION$" "$t/self-check.txt"
+          readelf -d "$app/onimusha-launcher" | grep NEEDED
+
+      - name: Keep the archive (the run's artifact; the build job attaches it to the draft)
+        uses: actions/upload-artifact@v4
+        with:
+          name: Onimusha_Recomp-${{ env.VERSION }}-linux
+          path: |
+            ${{ runner.temp }}/oni/release/Onimusha_Recomp-${{ env.VERSION }}-linux.tar.gz
+            ${{ runner.temp }}/oni/release/Onimusha_Recomp-${{ env.VERSION }}-linux.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
   build:
     if: github.event_name != 'release'
+    needs: linux
     runs-on: windows-latest
     timeout-minutes: 150
     permissions:
@@ -122,6 +220,12 @@ jobs:
           python tools/make_build_kit.py --out "$WORK/kit" --msys "$MSYS2_ROOT" --downloads "$WORK/downloads" \
             --work "$WORK/kit-work" $steps --only manifest
 
+      - name: The Linux release (the linux job's), so the notes and the draft carry it
+        uses: actions/download-artifact@v4
+        with:
+          name: Onimusha_Recomp-${{ env.VERSION }}-linux
+          path: ${{ runner.temp }}/oni/release
+
       - name: Make the release (zip, .sha256, sources zip, notes from CHANGELOG.md)
         env:
           MSYS2_ROOT: ${{ steps.msys2.outputs.msys2-location }}
@@ -173,6 +277,8 @@ jobs:
             ${{ runner.temp }}/oni/release/Onimusha_Recomp-${{ env.VERSION }}-bozo.zip.sha256
             ${{ runner.temp }}/oni/release/Onimusha_Recomp-${{ env.VERSION }}-bozo-sources.zip
             ${{ runner.temp }}/oni/release/Onimusha_Recomp-${{ env.VERSION }}-bozo-sources.zip.sha256
+            ${{ runner.temp }}/oni/release/Onimusha_Recomp-${{ env.VERSION }}-linux.tar.gz
+            ${{ runner.temp }}/oni/release/Onimusha_Recomp-${{ env.VERSION }}-linux.tar.gz.sha256
             ${{ runner.temp }}/oni/release/RELEASE_NOTES.md
           if-no-files-found: error
           retention-days: 14

@@ -13,7 +13,11 @@ ISO and BIN/CUE use the engine's disc reader.
   kit/python/python.exe -I -X utf8 source/tools/oni_build.py --disc IMAGE --out build --game game
 
 The bundled kit builds offline without MSYS2, git or an installed Python. --check validates a disc
-without building. PROGRESS/PERCENT/SKIP/DONE/ERROR/RESULT lines use the same launcher protocol as TMB;
+without building.
+The Linux release's kit has deps/ (the libraries' sources) and ffmpeg/ (the same minimal static FFmpeg as Windows')
+only: the compiler, CMake, Ninja and Python are the system's. On Linux the build first checks for GCC, CMake, Ninja,
+pkg-config and the X11 or Wayland, OpenGL and audio development files, and names the packages to install
+(ERROR verify) when one is missing. PROGRESS/PERCENT/SKIP/DONE/ERROR/RESULT lines use the same launcher protocol as TMB;
 --progress-lines adds RecompLauncher's "progress <0 to 1> <text>" (recomplauncher.json at the repo's top).
 """
 import argparse
@@ -254,8 +258,9 @@ class Build:
         self.kit = find_kit(args)
         self.ffmpeg_root = None
         if self.kit:
-            # The kit's parts unless the command line names others.
-            args.toolchain = args.toolchain or os.path.join(self.kit, 'ucrt64')
+            # The kit's parts unless the command line names others. A Linux kit has no compiler (ucrt64/).
+            if os.path.isdir(os.path.join(self.kit, 'ucrt64')):
+                args.toolchain = args.toolchain or os.path.join(self.kit, 'ucrt64')
             args.fetch_cache = args.fetch_cache or os.path.join(self.kit, 'deps')
             self.ffmpeg_root = os.path.join(self.kit, 'ffmpeg')
         elif os.path.isfile(os.path.join(ROOT, 'build', 'ffmpeg', 'lib', 'libavcodec.a')):
@@ -321,7 +326,8 @@ class Build:
             if os.name == 'nt':
                 cands.append('C:/msys64/ucrt64/bin')
         for c in cands:
-            missing = [t for t in ('g++', 'gcc', 'cmake', 'ninja') if not os.path.isfile(os.path.join(c, t + EXE))]
+            missing = [t for t in ('g++', 'gcc', 'cmake', 'ninja') if not os.path.isfile(os.path.join(c, t + EXE))
+                       and not (self.path_tools() and shutil.which(t))]
             if not missing:
                 self.toolchain_bin = os.path.normpath(c)
                 break
@@ -333,8 +339,15 @@ class Build:
         configure_gcc_paths(self.env, self.toolchain_bin)
         return self.toolchain_bin
 
+    def path_tools(self):
+        """Linux without --toolchain: each tool from the PATH (CMake or Ninja may sit apart from the compiler)."""
+        return os.name != 'nt' and not self.args.toolchain
+
     def tool(self, name):
-        return os.path.join(self.find_toolchain(), name + EXE)
+        path = os.path.join(self.find_toolchain(), name + EXE)
+        if not os.path.isfile(path) and self.path_tools():
+            path = shutil.which(name) or path
+        return path
 
     def toolchain_key(self):
         self.find_toolchain()
@@ -718,6 +731,11 @@ class Build:
     # -- driver
 
     def main(self):
+        if os.name != 'nt':
+            missing = linux_missing(self.args.toolchain)
+            if missing:
+                emit('ERROR', 'verify', linux_missing_message(missing))
+                return 1
         redo_from = STEPS.index(self.args.redo) if self.args.redo else len(STEPS)
         n = len(STEPS)
         dirty = False
@@ -781,6 +799,72 @@ def find_kit(args):
         if os.path.isfile(os.path.join(kit, KIT_MANIFEST)):
             return kit
     return None
+
+
+# What the Linux build needs from the system (the kit brings the libraries' sources and FFmpeg): the tools, and the
+# development files SDL3 needs for a window, OpenGL and sound.
+LINUX_TOOLS = ('gcc', 'g++', 'cmake', 'ninja', 'pkg-config')
+LINUX_MODULES = (('X11 or Wayland', ('x11|wayland-client',)),
+                 ('OpenGL', ('gl|egl',)),
+                 ('PipeWire, PulseAudio or ALSA', ('libpipewire-0.3|libpulse|alsa',)))
+LINUX_X11_EXTENSIONS = ('xext', 'xcursor', 'xi', 'xfixes', 'xrandr', 'xscrnsaver', 'xtst')
+LINUX_PACKAGES = {
+    'debian': 'sudo apt install build-essential cmake ninja-build pkg-config python3 libx11-dev libxext-dev '
+              'libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxtst-dev libxfixes-dev libxkbcommon-dev '
+              'libwayland-dev libdecor-0-dev libegl-dev libgl-dev libpipewire-0.3-dev libpulse-dev libasound2-dev '
+              'libudev-dev',
+    'fedora': 'sudo dnf install gcc-c++ cmake ninja-build pkgconf python3 libX11-devel libXext-devel libXrandr-devel '
+              'libXcursor-devel libXi-devel libXScrnSaver-devel libXtst-devel libXfixes-devel libxkbcommon-devel '
+              'wayland-devel libdecor-devel mesa-libEGL-devel mesa-libGL-devel pipewire-devel pulseaudio-libs-devel '
+              'alsa-lib-devel systemd-devel',
+    'arch': 'sudo pacman -S --needed base-devel cmake ninja pkgconf python libx11 libxext libxrandr libxcursor libxi '
+            'libxss libxtst libxfixes libxkbcommon wayland libdecor mesa libpipewire libpulse alsa-lib',
+    'suse': 'sudo zypper install gcc-c++ cmake ninja pkg-config python3 libX11-devel libXext-devel libXrandr-devel '
+            'libXcursor-devel libXi-devel libXss-devel libXtst-devel libXfixes-devel libxkbcommon-devel wayland-devel '
+            'libdecor-devel Mesa-libEGL-devel Mesa-libGL-devel pipewire-devel libpulse-devel alsa-devel systemd-devel',
+}
+
+
+def linux_family():
+    try:
+        with open('/etc/os-release', encoding='utf-8') as f:
+            fields = dict(line.rstrip('\n').split('=', 1) for line in f if '=' in line)
+    except OSError:
+        return None
+    ids = ' '.join(fields.get(k, '').strip('"') for k in ('ID', 'ID_LIKE')).split()
+    for family, names in (('debian', ('debian', 'ubuntu')), ('fedora', ('fedora', 'rhel', 'centos')),
+                          ('arch', ('arch', 'archlinux')), ('suse', ('suse', 'opensuse'))):
+        if any(i in names or i.startswith('opensuse') and family == 'suse' for i in ids):
+            return family
+    return None
+
+
+def linux_missing(toolchain=None):
+    """What the Linux build needs and this system lacks: tools on the PATH and pkg-config modules."""
+    missing = []
+    if not toolchain:
+        missing += [t for t in LINUX_TOOLS if not shutil.which(t)]
+    elif not shutil.which('pkg-config'):
+        missing.append('pkg-config')
+    if shutil.which('pkg-config'):
+        exists = lambda module: subprocess.run(['pkg-config', '--exists', module]).returncode == 0  # noqa: E731
+        for what, modules in LINUX_MODULES:
+            lacking = [m for m in modules if not any(exists(alt) for alt in m.split('|'))]
+            if lacking:
+                missing.append('%s (%s)' % (what, ', '.join(m.replace('|', ' or ') for m in lacking)))
+        if exists('x11'):
+            lacking = [m for m in LINUX_X11_EXTENSIONS if not exists(m)]
+            if lacking:
+                missing.append('X11 extensions (%s)' % ', '.join(lacking))
+    return missing
+
+
+def linux_missing_message(missing):
+    install = LINUX_PACKAGES.get(linux_family())
+    return ('the build needs %s. %s' % (', '.join(missing),
+            'Install them with: %s' % install if install else
+            'Install your distribution\'s packages for them (GCC, CMake, Ninja, pkg-config, the X11, Wayland, OpenGL '
+            'and audio development files); on Debian or Ubuntu: %s' % LINUX_PACKAGES['debian']))
 
 
 STEP_TITLES = {

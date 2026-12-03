@@ -12,7 +12,10 @@
    movies and their captions, sound, the room backgrounds, settings (Video and Game tabs, widescreen) and in-game Quit. Move the installation and recheck Play and preparation.
    Preserve the original saves and checkpoint; use isolated copies for automated runs.
 7. Push the scoped branch, open a PR, wait for all checks, review and merge. Tag the merged version on main.
-8. Wait for the version-tag release workflow; check the draft's player ZIP, checksum and toolchain source ZIP/checksum.
+8. Wait for the version-tag release workflow; check the draft's player ZIP, checksum and toolchain source ZIP/checksum,
+   and the Linux archive (`-linux.tar.gz`, made by the workflow's linux job with `make_release.py --linux`) with
+   `--verify-zip` and `sha256sum -c`. On Linux (Docker is enough), extract it, prepare from the disc through
+   `onimusha-launcher --selftest` or `python3 source/tools/oni_build.py`, and play.
    Publish after the player checks pass. Download the published artifacts, verify hashes and install outside the checkout.
 9. Confirm installed launcher `--version`, `source/release.ini`, game `built_from.ini` and release version agree.
    Record checked routes and remaining acceptance limits; do not claim a full story playthrough from smoke tests.

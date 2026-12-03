@@ -27,6 +27,10 @@ The kit (oni_build uses it when it sits in <Onimusha_Recomp>/kit or next to the 
 
 Steps (--only <step> runs one): toolchain, python, deps, ffmpeg, manifest; then --zip.
 
+--linux (on Linux, for tools/make_release.py --linux): the ffmpeg step builds the same FFmpeg, configured the same way
+but for Linux (pthreads, position-independent), with the system's compiler, sh and Ninja. The Linux release's kit is
+deps/, ffmpeg/, sources/ and licenses/: the compiler and Python are the player's system's.
+
 The toolchain's MSYS2 packages are pinned in tools/build_kit_packages.json (committed): the packages the kit is made of
 and every package they depend on, each with its exact version, its file on repo.msys2.org and that file's SHA-256. The
 toolchain step refuses an MSYS2 whose installed versions differ, so a kit made here and one made by the release
@@ -674,11 +678,19 @@ class Kit:
         logf = os.path.join(self.work, 'ffmpeg.log')
         if os.path.exists(logf):
             os.remove(logf)
-        sh = os.path.join(os.path.abspath(self.args.msys), 'usr', 'bin', 'sh.exe')
-        if not os.path.isfile(sh):
-            raise KitError('FFmpeg\'s configure needs MSYS2\'s sh (%s)' % sh)
-        env = clean_env([self.bin, os.path.dirname(sh)])
-        flags = FFMPEG_CONFIGURE
+        if self.args.linux:
+            sh, ninja_exe = '/bin/sh', shutil.which('ninja')
+            if not ninja_exe or not shutil.which('gcc'):
+                raise KitError('the Linux FFmpeg needs gcc and ninja on the PATH')
+            env = dict(os.environ)
+            flags = FFMPEG_CONFIGURE_LINUX
+        else:
+            sh = os.path.join(os.path.abspath(self.args.msys), 'usr', 'bin', 'sh.exe')
+            if not os.path.isfile(sh):
+                raise KitError('FFmpeg\'s configure needs MSYS2\'s sh (%s)' % sh)
+            env = clean_env([self.bin, os.path.dirname(sh)])
+            ninja_exe = os.path.join(self.bin, 'ninja.exe')
+            flags = FFMPEG_CONFIGURE
         out = run([sh, './configure'] + flags, cwd=src, env=env, logfile=logf)
         license_line = re.search(r'^License: (.*)$', out, re.M)
         if not license_line or 'LGPL' not in license_line.group(1):
@@ -695,7 +707,7 @@ class Kit:
             libs[lib] = mk.library_objects(lib)
         ninja = os.path.join(src, 'build.ninja')
         write_ffmpeg_ninja(ninja, mk, libs)
-        run([os.path.join(self.bin, 'ninja.exe'), '-C', src, '-j', str(self.args.jobs)], env=env, logfile=logf)
+        run([ninja_exe, '-C', src, '-j', str(self.args.jobs)], env=env, logfile=logf)
         dst = os.path.join(self.out, 'ffmpeg')
         rmtree(dst)
         os.makedirs(os.path.join(dst, 'lib', 'pkgconfig'))
@@ -805,6 +817,11 @@ FFMPEG_CONFIGURE = [
     '--enable-decoder=mpeg2video,ipu', '--enable-parser=mpegvideo,ipu',  # (Onimusha: the rooms' IPU pictures)
     '--enable-w32threads', '--disable-x86asm',
 ]
+# The same FFmpeg for the Linux release's kit (--linux): the same libraries, decoders and parsers, no assembly (the
+# same C code as Windows'), pthreads instead of Windows' threads, position-independent for any distribution's GCC.
+FFMPEG_CONFIGURE_LINUX = [f for f in FFMPEG_CONFIGURE
+                          if f not in ('--target-os=mingw32', '--windres=windres', '--enable-w32threads')] + [
+    '--target-os=linux', '--enable-pthreads', '--enable-pic']
 
 
 class MakeEval:
@@ -1099,6 +1116,8 @@ def main():
     ap.add_argument('--only', choices=STEPS, action='append', help='run only these steps')
     ap.add_argument('--zip', help='also write the kit as this .zip')
     ap.add_argument('--jobs', type=int, default=os.cpu_count() or 4)
+    ap.add_argument('--linux', action='store_true', help='the Linux release\'s parts (ffmpeg: built for Linux with '
+                    'the system\'s compiler)')
     ap.add_argument('--install-packages', action='store_true', help='only install the pinned MSYS2 packages '
                     '(tools/build_kit_packages.json) into --msys with pacman -U, their files SHA-256 checked')
     ap.add_argument('--install-dry-run', action='store_true', help='with --install-packages: pacman --print only')

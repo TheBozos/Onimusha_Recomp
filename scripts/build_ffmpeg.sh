@@ -39,7 +39,10 @@ rm -rf "${src:?}"
 tar -xf "$tarball" -C "$WORK"
 
 target=()
-case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) target=(--target-os=mingw32 --enable-w32threads) ;; esac
+case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*) target=(--target-os=mingw32 --enable-w32threads) ;;
+    *) target=(--enable-pthreads --enable-pic) ;; # Linux: as the Linux kit's (tools/make_build_kit.py --linux)
+esac
 (
     cd "$src"
     ./configure --prefix="$PREFIX" --arch=x86_64 "${target[@]}" --cc=gcc --cxx=g++ --pkg-config=false \
