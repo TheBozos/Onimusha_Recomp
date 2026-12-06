@@ -71,6 +71,16 @@ FLAVOR = 'bozo'
 TOP = 'Onimusha_Recomp_Bozo'
 # RecompLauncher's manifest (recomplauncher.com/sdk): at the repo's top, shipped at the zip's top.
 RECOMPLAUNCHER_JSON = 'recomplauncher.json'
+RECOMPLAUNCHER_DONE = b'"{install}/game/built_from.ini"'
+
+
+def release_manifest(manifest, version):
+    """The shipped recomplauncher.json: prepare's done names game/built_<version>.ini (the build writes it beside
+    built_from.ini), so after an update RecompLauncher finds it missing and builds the game again. The repository's
+    manifest keeps built_from.ini (a checkout's builds are not versioned)."""
+    if manifest.count(RECOMPLAUNCHER_DONE) != 1:
+        raise ReleaseError('recomplauncher.json: prepare.done must be ["{install}/game/built_from.ini"]')
+    return manifest.replace(RECOMPLAUNCHER_DONE, b'"{install}/game/built_%s.ini"' % version.encode())
 # The Linux release (--linux): <NAME>-<version>-linux.tar.gz, the same top folder, the launcher built for Linux.
 LINUX_SUFFIX = '-linux.tar.gz'
 LINUX_LAUNCHER = 'onimusha-launcher'
@@ -792,6 +802,7 @@ class Release:
             write_text(os.path.join(self.stage, 'CHANGELOG.md'), text, crlf=True)
         # RecompLauncher's manifest at the top, next to the launcher, where RecompLauncher reads it: the commit's.
         manifest = git('show', '%s:%s' % (self.commit, RECOMPLAUNCHER_JSON), binary=True)
+        manifest = release_manifest(manifest, self.version)
         with open(os.path.join(self.stage, RECOMPLAUNCHER_JSON), 'wb') as f:
             f.write(manifest)
 
@@ -1111,6 +1122,7 @@ class LinuxRelease(Release):
                 text = text[:at] + '## [%s] - test build\n\n%s\n\n' % (self.version, self.changelog_section) + text[at:]
             write_text(os.path.join(self.stage, 'CHANGELOG.md'), text)
         manifest = git('show', '%s:%s' % (self.commit, RECOMPLAUNCHER_JSON), binary=True)
+        manifest = release_manifest(manifest, self.version)
         with open(os.path.join(self.stage, RECOMPLAUNCHER_JSON), 'wb') as f:
             f.write(manifest)
 

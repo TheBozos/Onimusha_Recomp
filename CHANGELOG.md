@@ -4,6 +4,12 @@ All notable changes for players. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Fixed
+- After an update, the game could still be the previous version's: Onimusha Launcher's Play started the game built before the
+  update until you pressed Rebuild now, and RecompLauncher did not build it again at all, so the update's fixes
+  were missing. Play now builds the game again first (only what changed), and RecompLauncher rebuilds it after each
+  update.
+
 ## [0.5.0] - 2026-12-03
 
 The port now runs on Linux too: a Linux download with the same launcher, built on your PC from your own disc. On Linux the game computes exactly what the Windows build does.

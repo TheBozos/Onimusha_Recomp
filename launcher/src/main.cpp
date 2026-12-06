@@ -372,6 +372,7 @@ struct App
     plat::Process builder;
     BuildModel model;
     bool building = false, cancelled = false;
+    bool playAfterBuild = false; // Play pressed after an update: the game starts once the rebuild is done
     std::string notice; // a line under the Play card (done, stopped)
     unsigned noticeColor = ui::color::good;
 
@@ -809,9 +810,13 @@ struct App
             phase = Phase::Ready;
             notice = std::string(L("The game is ready. Prepared in ", "Le jeu est prêt. Préparé en ")) + fmtDuration(cfg.lastBuildSeconds) + ".";
             noticeColor = ui::color::good;
+            if (playAfterBuild && !codeChanged())
+                play();
+            playAfterBuild = false;
         }
         else if (cancelled)
         {
+            playAfterBuild = false;
             phase = Phase::Ready;
             notice = L("Stopped. Preparing continues from there next time.",
                        "Arrêté. La préparation reprendra à partir de là.");
@@ -825,6 +830,7 @@ struct App
                 model.errorMessage = std::string(L("The build stopped unexpectedly (exit code ", "La préparation s'est arrêtée (code ")) +
                                      std::to_string(code) + ").";
             }
+            playAfterBuild = false;
             phase = Phase::Failed;
         }
     }
@@ -859,6 +865,21 @@ struct App
     }
 
     // -- the game
+
+    // The Play button. After an update the game folder still holds the old version's game: it is built again first
+    // (only what changed), then started. Playing the old build would keep the bugs the update fixed.
+    void playOrRebuild()
+    {
+        if (gameRunning || building || !built())
+            return;
+        if (!codeChanged())
+        {
+            play();
+            return;
+        }
+        startBuild();
+        playAfterBuild = building;
+    }
 
     void play()
     {
@@ -1130,12 +1151,16 @@ static void drawReady(App &app, float inner)
     if (built && !app.cfg.buildPending)
     {
         const ImVec2 start = ImGui::GetCursorScreenPos();
+        const bool stale = app.codeChanged();
         if (ui::button(L("Play##play", "Jouer##play"), ImVec2(S(300), S(84)), ui::Kind::Primary, !app.gameRunning, 34))
-            app.play();
+            app.playOrRebuild();
         ImGui::SetItemDefaultFocus();
         ImGui::SetCursorScreenPos(ImVec2(start.x + S(330), start.y + S(4)));
         ImGui::BeginGroup();
-        ui::text(L("Ready to play", "Prêt à jouer"), 22, ui::color::good);
+        if (stale)
+            ui::text(L("Play rebuilds the game first", "Jouer reconstruit d'abord le jeu"), 22, ui::color::wip);
+        else
+            ui::text(L("Ready to play", "Prêt à jouer"), 22, ui::color::good);
         ui::text(fileName(app.cfg.disc).c_str(), 16, ui::color::inkFaint);
         ImGui::EndGroup();
         ImGui::SetCursorScreenPos(ImVec2(start.x, start.y + S(84)));
@@ -1209,8 +1234,8 @@ static void drawReady(App &app, float inner)
                                                      : std::string(L("Version ", "La version ")) + app.sourceVersion +
                                                            L(" is installed.", " est installée.");
         noteBox(what.c_str(),
-                L("Rebuild the game to play it: only what changed is built again. Your saves and settings are kept.",
-                  "Reconstruisez le jeu pour y jouer : seul ce qui a changé est refait. Vos sauvegardes et réglages sont conservés."),
+                L("The game is built again before it starts (Play or Rebuild now): only what changed. Your saves and settings are kept.",
+                  "Le jeu est reconstruit avant de démarrer (Jouer ou Reconstruire maintenant) : seul ce qui a changé. Vos sauvegardes et réglages sont conservés."),
                 ui::color::wip, inner);
         gap(6);
         if (ui::button(L("Rebuild now", "Reconstruire maintenant"), ImVec2(0, S(48)), ui::Kind::Primary, !app.gameRunning))
@@ -1638,7 +1663,7 @@ static void drawFrame(App &app)
 struct Selftest
 {
     std::string iso, shots, wrong;
-    bool errorDemo = false, cancel = false, screensOnly = false;
+    bool errorDemo = false, cancel = false, screensOnly = false, rebuildTest = false;
     bool failed = false;
     double playSeconds = 40, crashSeconds = 0;
     std::FILE *log = nullptr;
@@ -1718,11 +1743,80 @@ struct Selftest
                          }});
     }
 
+    // --rebuild-test: the game folder was built from an older release (an update unzipped over it). Play must build
+    // the game again first, then start it: never the old build.
+    void buildRebuildTest()
+    {
+        steps.push_back(shot("r1-stale", 1.0));
+        steps.push_back({"play after an update", [this](App &app, double t)
+                         {
+                             if (t == 0.0)
+                             {
+                                 say("source %s, built from %s", app.sourceCommit, app.builtCommit);
+                                 if (!app.codeChanged())
+                                 {
+                                     say("FAIL the game is not seen as built from older code");
+                                     failed = true;
+                                     app.quit = true;
+                                     return true;
+                                 }
+                                 app.playOrRebuild();
+                                 if (!app.building || app.gameRunning)
+                                 {
+                                     say("FAIL Play did not rebuild first (building %s, game running %s)",
+                                         app.building ? "yes" : "no", app.gameRunning ? "yes" : "no");
+                                     failed = true;
+                                     app.quit = true;
+                                     return true;
+                                 }
+                                 say("Play started the rebuild");
+                                 return false;
+                             }
+                             if (app.building)
+                                 return false;
+                             if (!app.gameRunning)
+                             {
+                                 say("FAIL the game did not start after the rebuild (phase %s, notice: %s)",
+                                     std::to_string(static_cast<int>(app.phase)), app.notice);
+                                 failed = true;
+                                 app.quit = true;
+                                 return true;
+                             }
+                             say("rebuilt, then the game started; built from %s", app.builtCommit);
+                             return true;
+                         }});
+        steps.push_back({"game exits", [this](App &app, double t)
+                         {
+                             if (app.gameRunning && t < 30)
+                                 return false;
+                             if (app.gameRunning)
+                                 app.game.kill();
+                             return !app.gameRunning;
+                         }});
+        steps.push_back(shot("r2-after", 1.0));
+        steps.push_back({"quit", [this](App &app, double)
+                         {
+                             if (app.codeChanged())
+                             {
+                                 say("FAIL still seen as built from older code");
+                                 failed = true;
+                             }
+                             say("rebuild test done");
+                             app.quit = true;
+                             return true;
+                         }});
+    }
+
     void build()
     {
         if (screensOnly)
         {
             buildScreens();
+            return;
+        }
+        if (rebuildTest)
+        {
+            buildRebuildTest();
             return;
         }
         steps.push_back(shot("01-welcome", 1.5));
@@ -2044,7 +2138,7 @@ static int selfCheck(const std::string &release, const std::string &file, const 
 int main(int argc, char **argv)
 {
     std::string release, selftestIso, shots, wrong;
-    bool errorDemo = false, cancel = false, screensOnly = false;
+    bool errorDemo = false, cancel = false, screensOnly = false, rebuildTest = false;
     double playSeconds = 40, crashSeconds = 0;
     float uiScale = 0;
     std::string updateUrl, selfCheckFile, reportPath, downloadPrefix;
@@ -2074,6 +2168,8 @@ int main(int argc, char **argv)
             crashSeconds = std::atof(next().c_str());
         else if (a == "--screens")
             screensOnly = true;
+        else if (a == "--rebuild-test") // a built game whose built_from.ini is an older release's: Play rebuilds, then plays
+            rebuildTest = true;
         else if (a == "--ui-scale") // a test: the layout at another DPI scale (1.5 = Windows' 150 %)
             uiScale = static_cast<float>(std::atof(next().c_str()));
         else if (a == "--update-url") // a test: another address answering as GitHub's latest-release API
@@ -2129,6 +2225,7 @@ int main(int argc, char **argv)
         test.playSeconds = playSeconds;
         test.crashSeconds = crashSeconds;
         test.screensOnly = screensOnly;
+        test.rebuildTest = rebuildTest;
 #ifdef _WIN32
         test.log = _wfopen((plat::path(test.shots) / L"selftest.log").c_str(), L"w");
 #else

@@ -132,6 +132,20 @@ def fingerprint(*items):
     return hashlib.sha1(json.dumps(items, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 
+def built_stamp_name():
+    """game/built_<version>.ini: the file recomplauncher.json's prepare lists as done (see write_built_from). The
+    version is the release's (release.ini, written by tools/make_release.py), else the VERSION file, else dev."""
+    for name, pattern in (('release.ini', r'^version\s*=\s*(\S+)'), ('VERSION', r'^(\S+)')):
+        try:
+            with open(os.path.join(ROOT, name), encoding='utf-8') as f:
+                found = re.search(pattern, f.read(), re.M)
+        except OSError:
+            continue
+        if found:
+            return 'built_%s.ini' % found.group(1)
+    return 'built_dev.ini'
+
+
 def file_stamp(path):
     try:
         st = os.stat(path)
@@ -714,9 +728,19 @@ class Build:
             except OSError:
                 pass
             text = 'version = dev\ncommit = %s\n' % commit
+        body = '\n'.join(l for l in text.splitlines() if l and not l.startswith('#')) + '\n'
         with open(os.path.join(self.game, 'built_from.ini'), 'w', encoding='utf-8', newline='\n') as f:
             f.write('# The Onimusha_Recomp code this game folder was built from (tools/oni_build.py writes this file).\n')
-            f.write('\n'.join(l for l in text.splitlines() if l and not l.startswith('#')) + '\n')
+            f.write(body)
+        # The same, named after the version: recomplauncher.json's prepare waits for this one (its done), so after an
+        # update RecompLauncher finds it missing and builds the game again. Older versions' files are removed.
+        name = built_stamp_name()
+        for old in os.listdir(self.game):
+            if re.fullmatch(r'built_\d[\w.\-]*\.ini', old) and old != name:
+                os.remove(os.path.join(self.game, old))
+        with open(os.path.join(self.game, name), 'w', encoding='utf-8', newline='\n') as f:
+            f.write('# The game folder is built from this version (RecompLauncher waits for this file).\n')
+            f.write(body)
 
     def outputs_present(self, step):
         expected = {
