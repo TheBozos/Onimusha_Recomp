@@ -149,6 +149,12 @@ jobs:
           "$t/$name" --self-check "$WORK/smoke/Jérôme Games/not_a_disc.iso" --report "$t/self-check.txt" || {
             cat "$t/self-check.txt"; echo "::error::the AppImage's self-check failed"; exit 1; }
           grep -q "^version $VERSION$" "$t/self-check.txt"
+          # As RecompLauncher takes it: unpacked, never run, the recomplauncher.json at its top followed there.
+          r="$WORK/smoke/Recomp Jérôme"
+          rm -rf "$r" && mkdir -p "$r"
+          (cd "$r" && "$t/$name" --appimage-extract > /dev/null && mv squashfs-root onimusha-recomp)
+          (cd /tmp && env -u APPIMAGE -u APPIMAGE_EXTRACT_AND_RUN "$r/onimusha-recomp/AppRun" --version)
+          python tools/check_recomplauncher.py "$r/onimusha-recomp" "$WORK/smoke/Jérôme Games/not_a_disc.iso"
           # Its compiler, from the unpacked folder and with nothing of the system's: C++, a library, the kit's FFmpeg (built
           # with this system's compiler, so it must link with the older glibc), a program that runs.
           app="$t/Onimusha_Recomp_Bozo"

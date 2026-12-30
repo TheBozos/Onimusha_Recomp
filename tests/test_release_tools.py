@@ -344,6 +344,10 @@ class LinuxBuildTests(unittest.TestCase):
             self.assertIn('sudo dnf install', oni_build.linux_missing_message(missing))
         with patch.object(oni_build, 'linux_family', lambda: None):
             self.assertIn('sudo apt install', oni_build.linux_missing_message(missing))
+        with patch.object(oni_build, 'steamos', lambda: True):  # nothing can be installed there
+            message = oni_build.linux_missing_message(missing)
+            self.assertIn('x86_64.AppImage', message)
+            self.assertNotIn('pacman', message)
         # The kit brings FFmpeg: no distribution's FFmpeg package is asked for.
         for command in oni_build.LINUX_PACKAGES.values():
             self.assertNotIn('ffmpeg', command)
