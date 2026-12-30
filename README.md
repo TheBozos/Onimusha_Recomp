@@ -67,7 +67,7 @@ and **Play**. The disc picker is your desktop's file dialog (xdg-desktop-portal)
 `~/.local/share/onimusha-recomp`; the Update button installs the next Linux release. RecompLauncher installs the Linux
 download too.
 
-**Steam Deck, or Linux without installing packages** (from the next release on). Download
+**Steam Deck, or Linux without installing packages** (since release 0.6.0). Download
 `Onimusha_Recomp-<version>-x86_64.AppImage` instead: the same Linux version with the compiler and every library the build
 needs inside. Put it in a folder with about 10 GB free (on a Steam Deck, in Desktop Mode), make it executable (`chmod +x`,
 or its Properties) and open it: it unpacks `Onimusha_Recomp_Bozo/` beside itself, once, and starts the launcher. For
@@ -122,7 +122,7 @@ a Linux download too, computing exactly what the Windows build does. Next: a hum
 | In-game pages in the game's OPTION screen (L1 / R1): Graphics, Cheats, Save States, Close Game, pad-driven, drawn with the game's own font and parts | ✅ |
 | Installable through [RecompLauncher](https://recomplauncher.com) (`recomplauncher.json`: the disc checked against redump's dump, the game prepared and started, its video settings and card backups) | ✅ |
 | Built on a BozoEngine release (0.7.16, pinned by version and SHA-256), no submodule: the same game, byte for byte, in the reference runs | ✅ |
-| Linux: a Linux download since release 0.5.0; the launcher builds from the disc and plays (checked on Ubuntu 24.04, X11, Mesa; a real GPU, Wayland and sound not yet), byte-identical reference runs to Windows'. For the Steam Deck, an AppImage that brings its compiler comes with the next release | 🧪 |
+| Linux: a Linux download since release 0.5.0; the launcher builds from the disc and plays (checked on Ubuntu 24.04, X11, Mesa; a real GPU, Wayland and sound not yet), byte-identical reference runs to Windows'. For the Steam Deck, an AppImage that brings its compiler since release 0.6.0 (checked on Arch without one; not on a real Steam Deck yet) | 🧪 |
 
 ✅ works · 🔧 in progress · ⏳ not reached yet
 
