@@ -386,6 +386,14 @@ class LinuxBuildTests(unittest.TestCase):
             for name in ('CXXFLAGS', 'LD_PRELOAD', 'PKG_CONFIG_PATH'):
                 self.assertNotIn(name, build.env)
 
+    def test_linux_starts_no_more_compilers_than_the_memory_holds(self):
+        for platform, free, jobs in (('linux', 6144, 6), ('linux', 12000, 8), ('linux', 300, 1), ('linux', None, 8),
+                                     ('win32', 2048, 8)):
+            with self.subTest(platform=platform, free=free), patch.object(oni_build.sys, 'platform', platform), \
+                    patch.object(oni_build.os, 'cpu_count', return_value=8), \
+                    patch.object(oni_build, 'linux_free_mb', return_value=free):
+                self.assertEqual(oni_build.default_jobs(), jobs)
+
     @unittest.skipIf(sys.platform == 'win32', 'the AppImage is for Linux')
     def test_play_starts_the_launcher_when_the_game_is_a_previous_versions(self):
         with tempfile.TemporaryDirectory() as folder:
