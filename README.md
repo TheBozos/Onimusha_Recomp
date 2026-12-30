@@ -122,7 +122,7 @@ a Linux download too, computing exactly what the Windows build does. Next: a hum
 | In-game pages in the game's OPTION screen (L1 / R1): Graphics, Cheats, Save States, Close Game, pad-driven, drawn with the game's own font and parts | ✅ |
 | Installable through [RecompLauncher](https://recomplauncher.com) (`recomplauncher.json`: the disc checked against redump's dump, the game prepared and started, its video settings and card backups) | ✅ |
 | Built on a BozoEngine release (0.7.16, pinned by version and SHA-256), no submodule: the same game, byte for byte, in the reference runs | ✅ |
-| Linux: a Linux download since release 0.5.0; the launcher builds from the disc and plays (checked on Ubuntu 24.04, X11, Mesa; a real GPU, Wayland and sound not yet), byte-identical reference runs to Windows' | 🧪 |
+| Linux: a Linux download since release 0.5.0; the launcher builds from the disc and plays (checked on Ubuntu 24.04, X11, Mesa; a real GPU, Wayland and sound not yet), byte-identical reference runs to Windows'. For the Steam Deck, an AppImage that brings its compiler comes with the next release | 🧪 |
 
 ✅ works · 🔧 in progress · ⏳ not reached yet
 
