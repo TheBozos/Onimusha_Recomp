@@ -15,6 +15,8 @@ All notable changes for players. The format follows [Keep a Changelog](https://k
   update until you pressed Rebuild now, and RecompLauncher did not build it again at all, so the update's fixes
   were missing. Play now builds the game again first (only what changed), and RecompLauncher rebuilds it after each
   update.
+- On Linux, preparing the game on a PC with many CPU threads and little free memory could start more compilers than the
+  memory holds and hardly get on. It now starts no more than fit.
 
 ## [0.5.0] - 2026-12-03
 

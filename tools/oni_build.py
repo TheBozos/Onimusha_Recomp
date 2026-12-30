@@ -976,6 +976,33 @@ def check_disc(path):
     return 0
 
 
+# A full build with 8 compilers at once peaked at 4.3 GB in all (the AppImage's GCC 15.3, in a 6 GB container).
+MB_PER_JOB = 1024
+
+
+def linux_free_mb():
+    """The memory a build can use: what is available, or a container's limit when that is less. None: not known."""
+    free = []
+    try:
+        with open('/proc/meminfo', encoding='ascii', errors='replace') as f:
+            free += [int(line.split()[1]) // 1024 for line in f if line.startswith('MemAvailable:')]
+    except (OSError, ValueError, IndexError):
+        pass
+    try:
+        with open('/sys/fs/cgroup/memory.max', encoding='ascii') as f:
+            free.append(int(f.read()) // 2**20)
+    except (OSError, ValueError):  # no container, or "max": no limit
+        pass
+    return min(free) if free else None
+
+
+def default_jobs():
+    """A compiler per CPU thread; on Linux no more than the free memory holds, else they only swap."""
+    jobs = os.cpu_count() or 4
+    free = linux_free_mb() if sys.platform.startswith('linux') else None
+    return jobs if free is None else max(1, min(jobs, free // MB_PER_JOB))
+
+
 def main():
     ap = argparse.ArgumentParser(description='Builds Onimusha: Warlords (USA) as a native PC game from your own disc.')
     ap.add_argument('--disc', help='the disc image (.iso, .bin, .cue) or an extracted disc folder (default: the '
@@ -995,7 +1022,8 @@ def main():
     ap.add_argument('--build-type', default='Release', choices=['Release', 'RelWithDebInfo', 'Debug'])
     ap.add_argument('--debug-info', choices=['yes', 'no'], help='debug information in the game (default: no with '
                     'the build kit, a player build; yes without it)')
-    ap.add_argument('--jobs', type=int, default=os.cpu_count() or 4)
+    ap.add_argument('--jobs', type=int, default=default_jobs(), help='compilers at once (default: one per CPU '
+                    'thread, on Linux fewer when the free memory is short)')
     ap.add_argument('--redo', choices=STEPS, help='run this step and the ones after it again')
     ap.add_argument('--stop-after', choices=STEPS, help='stop once this step is done')
     ap.add_argument('--progress-lines', action='store_true', help='also print "progress <0 to 1> <text>" lines, for '
