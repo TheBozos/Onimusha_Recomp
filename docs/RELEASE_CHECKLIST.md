@@ -16,6 +16,11 @@
    and the Linux archive (`-linux.tar.gz`, made by the workflow's linux job with `make_release.py --linux`) with
    `--verify-zip` and `sha256sum -c`. On Linux (Docker is enough), extract it, prepare from the disc through
    `onimusha-launcher --selftest` or `python3 source/tools/oni_build.py`, and play.
+   The AppImage (`-x86_64.AppImage`, made of that archive by the same job) needs its sources beside it
+   (`-x86_64.AppImage-sources.tar`: its GCC, binutils and others are GPL or LGPL). On a system without a compiler
+   (an Arch container without headers or Python, `/dev/fuse` passed in): it unpacks, `--selftest` prepares and plays, `--play`
+   starts the game, a newer AppImage updates the folder and `--play` then opens the launcher. A real Steam Deck, in Desktop
+   and Gaming Mode, when someone has one.
    Publish after the player checks pass. Download the published artifacts, verify hashes and install outside the checkout.
 9. Confirm installed launcher `--version`, `source/release.ini`, game `built_from.ini` and release version agree.
    Record checked routes and remaining acceptance limits; do not claim a full story playthrough from smoke tests.

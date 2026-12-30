@@ -4,6 +4,12 @@ All notable changes for players. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Added
+- **An AppImage for the Steam Deck** and other Linux systems, `Onimusha_Recomp-<version>-x86_64.AppImage`: the Linux
+  version with the compiler and everything else the build needs inside, so nothing has to be installed. It unpacks beside
+  itself once, then opens the launcher; with `--play` it starts the game, for Steam's Gaming Mode (after an update it opens
+  the launcher, whose Play builds the new version first). It has not been tried on a real Steam Deck yet.
+
 ### Fixed
 - After an update, the game could still be the previous version's: Onimusha Launcher's Play started the game built before the
   update until you pressed Rebuild now, and RecompLauncher did not build it again at all, so the update's fixes
