@@ -67,6 +67,13 @@ and **Play**. The disc picker is your desktop's file dialog (xdg-desktop-portal)
 `~/.local/share/onimusha-recomp`; the Update button installs the next Linux release. RecompLauncher installs the Linux
 download too.
 
+**Steam Deck, or Linux without installing packages** (from the next release on). Download
+`Onimusha_Recomp-<version>-x86_64.AppImage` instead: the same Linux version with the compiler and every library the build
+needs inside. Put it in a folder with about 10 GB free (on a Steam Deck, in Desktop Mode), make it executable (`chmod +x`,
+or its Properties) and open it: it unpacks `Onimusha_Recomp_Bozo/` beside itself, once, and starts the launcher. For
+Gaming Mode, add the AppImage to Steam as a non-Steam game with `--play` as its launch options; the game's OPTION screen has
+the port's settings, save states and Close Game on the pad. It has not been tried on a real Steam Deck yet.
+
 ## Status
 
 **Playable from start to finish, natively in a window, at 60 frames a second.** The executable and its 98 code overlays
@@ -115,7 +122,7 @@ a Linux download too, computing exactly what the Windows build does. Next: a hum
 | In-game pages in the game's OPTION screen (L1 / R1): Graphics, Cheats, Save States, Close Game, pad-driven, drawn with the game's own font and parts | ✅ |
 | Installable through [RecompLauncher](https://recomplauncher.com) (`recomplauncher.json`: the disc checked against redump's dump, the game prepared and started, its video settings and card backups) | ✅ |
 | Built on a BozoEngine release (0.7.16, pinned by version and SHA-256), no submodule: the same game, byte for byte, in the reference runs | ✅ |
-| Linux: a Linux download since release 0.5.0; the launcher builds from the disc and plays (checked on Ubuntu 24.04, X11, Mesa; a real GPU, Wayland and sound not yet), byte-identical reference runs to Windows' | 🧪 |
+| Linux: a Linux download since release 0.5.0; the launcher builds from the disc and plays (checked on Ubuntu 24.04, X11, Mesa; a real GPU, Wayland and sound not yet), byte-identical reference runs to Windows'. For the Steam Deck, an AppImage that brings its compiler comes with the next release | 🧪 |
 
 ✅ works · 🔧 in progress · ⏳ not reached yet
 
@@ -536,6 +543,10 @@ The same scripts in any shell (`scripts/build_ffmpeg.sh` builds the same FFmpeg 
 `python3 tools/oni_build.py --disc <image> --out build/linux --game build/linux/game`, which checks the prerequisites
 first and names the packages to install. Executables have no `.exe`; the user folder is
 `~/.local/share/onimusha-recomp`.
+
+The release's AppImage is the Linux release packed with a compiler set by BozoEngine's `tools/appimage` (its
+`docs/appimage.md`), at the commit [`tools/appimage.json`](tools/appimage.json) names; the build uses `kit/toolchain` when
+it is there. That commit is the packing tool's only: the game's engine stays the one `cmake/bozo_engine.json` pins.
 
 ## Disc facts
 

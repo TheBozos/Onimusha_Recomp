@@ -15,7 +15,8 @@ ISO and BIN/CUE use the engine's disc reader.
 The bundled kit builds offline without MSYS2, git or an installed Python. --check validates a disc
 without building.
 The Linux release's kit has deps/ (the libraries' sources) and ffmpeg/ (the same minimal static FFmpeg as Windows')
-only: the compiler, CMake, Ninja and Python are the system's. On Linux the build first checks for GCC, CMake, Ninja,
+only: the compiler, CMake, Ninja and Python are the system's. The AppImage's kit has them too (toolchain/: BozoEngine's
+tools/appimage), and then nothing of the system's is used. Else the build on Linux first checks for GCC, CMake, Ninja,
 pkg-config and the X11 or Wayland, OpenGL and audio development files, and names the packages to install
 (ERROR verify) when one is missing. PROGRESS/PERCENT/SKIP/DONE/ERROR/RESULT lines use the same launcher protocol as TMB;
 --progress-lines adds RecompLauncher's "progress <0 to 1> <text>" (recomplauncher.json at the repo's top).
@@ -49,6 +50,17 @@ def configure_gcc_paths(env, compiler_bin):
     env['GCC_EXEC_PREFIX'] = gcc.replace('\\', '/') + '/'
     libraries = versions + [os.path.join(prefix, 'x86_64-w64-mingw32', 'lib'), os.path.join(prefix, 'lib')]
     env['LIBRARY_PATH'] = os.pathsep.join(p.replace('\\', '/') for p in libraries if os.path.isdir(p))
+
+
+def use_linux_kit(env):
+    """The compiler set an AppImage brings (kit/toolchain) finds its own headers and libraries: none of the player's
+    settings, nor Steam's (LD_PRELOAD, LD_LIBRARY_PATH), may point it at others."""
+    for name in ('CC', 'CXX', 'CFLAGS', 'CXXFLAGS', 'CPPFLAGS', 'LDFLAGS', 'CPATH', 'C_INCLUDE_PATH', 'CPLUS_INCLUDE_PATH',
+                 'LIBRARY_PATH', 'LD_LIBRARY_PATH', 'LD_PRELOAD', 'GCC_EXEC_PREFIX', 'COMPILER_PATH', 'PKG_CONFIG_PATH',
+                 'PKG_CONFIG_LIBDIR', 'PKG_CONFIG_SYSROOT_DIR', 'CMAKE_PREFIX_PATH', 'CMAKE_TOOLCHAIN_FILE', 'CMAKE_GENERATOR'):
+        env.pop(name, None)
+
+
 ENGINE = os.path.join(ROOT, 'BozoEngine')  # --engine replaces it
 ps2_disc = None  # BozoEngine's tools/native_pack/ps2_disc.py, imported by load_engine()
 
@@ -68,6 +80,7 @@ FETCH_NAMES = ['sdl3', 'imgui']
 GAME_EXE = 'onimusha'
 EXE = '.exe' if os.name == 'nt' else ''
 KIT_MANIFEST = 'kit_manifest.json'
+LINUX_KIT_CMAKE = 'bozo_toolchain.cmake'  # in the AppImage's kit/toolchain (BozoEngine's tools/appimage)
 
 
 class BuildError(Exception):
@@ -249,6 +262,8 @@ def runtime_dlls(exe, search_dirs):
 # ---- the build ----
 
 class Build:
+    linux_kit = None  # the AppImage's compiler set (kit/toolchain)
+
     def __init__(self, args):
         self.args = args
         self.out = os.path.abspath(args.out)
@@ -272,7 +287,11 @@ class Build:
         self.kit = find_kit(args)
         self.ffmpeg_root = None
         if self.kit:
-            # The kit's parts unless the command line names others. A Linux kit has no compiler (ucrt64/).
+            # The kit's parts unless the command line names others. A Linux kit has no compiler, the AppImage's has.
+            bundled = os.path.join(self.kit, 'toolchain')
+            if os.name != 'nt' and not args.toolchain and os.path.isfile(os.path.join(bundled, LINUX_KIT_CMAKE)):
+                self.linux_kit = args.toolchain = bundled
+                use_linux_kit(self.env)
             if os.path.isdir(os.path.join(self.kit, 'ucrt64')):
                 args.toolchain = args.toolchain or os.path.join(self.kit, 'ucrt64')
             args.fetch_cache = args.fetch_cache or os.path.join(self.kit, 'deps')
@@ -622,6 +641,8 @@ class Build:
             # The configuration's own flags without -g: the same code (GCC's -g never changes it).
             flags = {'RelWithDebInfo': '-O2 -DNDEBUG', 'Debug': '-O0'}[self.args.build_type]
             cmd += ['-DCMAKE_%s_FLAGS_%s=%s' % (lang, self.args.build_type.upper(), flags) for lang in ('C', 'CXX')]
+        if self.linux_kit:
+            cmd.append('-DCMAKE_TOOLCHAIN_FILE=' + os.path.join(self.linux_kit, LINUX_KIT_CMAKE))
         if self.ffmpeg_root:
             cmd.append('-DONI_FFMPEG_ROOT=' + fwd(self.ffmpeg_root))
         else:
@@ -680,8 +701,7 @@ class Build:
         else:
             sh = os.path.join(self.game, 'play_onimusha.sh')
             with open(sh, 'w', newline='\n') as f:
-                f.write('#!/bin/sh\ncd "$(dirname "$0")"\nexec ./%s --elf "$PWD/oni.elf" --iso "$PWD/disc.iso" "$@"\n'
-                        % name)
+                f.write(LINUX_PLAY % name)
             os.chmod(sh, 0o755)
         with open(os.path.join(self.game, 'oni_build.json'), 'w') as f:
             json.dump({'built': time.strftime('%Y-%m-%d %H:%M:%S'), 'engine': 'BozoEngine', 'elf_sha1': ELF_SHA1,
@@ -756,7 +776,7 @@ class Build:
 
     def main(self):
         if os.name != 'nt':
-            missing = linux_missing(self.args.toolchain)
+            missing = [] if self.linux_kit else linux_missing(self.args.toolchain)
             if missing:
                 emit('ERROR', 'verify', linux_missing_message(missing))
                 return 1
@@ -825,6 +845,18 @@ def find_kit(args):
     return None
 
 
+# game/play_onimusha.sh, which the AppImage's --play runs too.
+LINUX_PLAY = '''#!/bin/sh
+# Made by tools/oni_build.py: Onimusha: Warlords, native PC port (BozoEngine).
+cd "$(dirname "$0")" || exit 1
+commit() { sed -n 's/^commit *= *//p' "$1" 2>/dev/null; }
+# A release folder updated since: this game is the previous version's, and the launcher's Play builds it again first.
+if [ -x ../onimusha-launcher ] && [ -f ../source/release.ini ] && [ "$(commit ../source/release.ini)" != "$(commit built_from.ini)" ]; then
+    exec ../onimusha-launcher
+fi
+exec ./%s --elf "$PWD/oni.elf" --iso "$PWD/disc.iso" "$@"
+'''
+
 # What the Linux build needs from the system (the kit brings the libraries' sources and FFmpeg): the tools, and the
 # development files SDL3 needs for a window, OpenGL and sound.
 LINUX_TOOLS = ('gcc', 'g++', 'cmake', 'ninja', 'pkg-config')
@@ -883,7 +915,19 @@ def linux_missing(toolchain=None):
     return missing
 
 
+def steamos():
+    try:
+        with open('/etc/os-release', encoding='utf-8') as f:
+            return re.search(r'^ID="?steamos"?$', f.read(), re.M) is not None
+    except OSError:
+        return False
+
+
 def linux_missing_message(missing):
+    if steamos():  # its system is read-only: naming packages would not help
+        return ('the build needs %s, which SteamOS does not have. Use the AppImage instead (the file ending in '
+                '-x86_64.AppImage on https://github.com/TheBozos/Onimusha_Recomp/releases/latest): it brings its own compiler.'
+                % ', '.join(missing))
     install = LINUX_PACKAGES.get(linux_family())
     return ('the build needs %s. %s' % (', '.join(missing),
             'Install them with: %s' % install if install else
@@ -932,6 +976,33 @@ def check_disc(path):
     return 0
 
 
+# A full build with 8 compilers at once peaked at 4.3 GB in all (the AppImage's GCC 15.3, in a 6 GB container).
+MB_PER_JOB = 1024
+
+
+def linux_free_mb():
+    """The memory a build can use: what is available, or a container's limit when that is less. None: not known."""
+    free = []
+    try:
+        with open('/proc/meminfo', encoding='ascii', errors='replace') as f:
+            free += [int(line.split()[1]) // 1024 for line in f if line.startswith('MemAvailable:')]
+    except (OSError, ValueError, IndexError):
+        pass
+    try:
+        with open('/sys/fs/cgroup/memory.max', encoding='ascii') as f:
+            free.append(int(f.read()) // 2**20)
+    except (OSError, ValueError):  # no container, or "max": no limit
+        pass
+    return min(free) if free else None
+
+
+def default_jobs():
+    """A compiler per CPU thread; on Linux no more than the free memory holds, else they only swap."""
+    jobs = os.cpu_count() or 4
+    free = linux_free_mb() if sys.platform.startswith('linux') else None
+    return jobs if free is None else max(1, min(jobs, free // MB_PER_JOB))
+
+
 def main():
     ap = argparse.ArgumentParser(description='Builds Onimusha: Warlords (USA) as a native PC game from your own disc.')
     ap.add_argument('--disc', help='the disc image (.iso, .bin, .cue) or an extracted disc folder (default: the '
@@ -951,7 +1022,8 @@ def main():
     ap.add_argument('--build-type', default='Release', choices=['Release', 'RelWithDebInfo', 'Debug'])
     ap.add_argument('--debug-info', choices=['yes', 'no'], help='debug information in the game (default: no with '
                     'the build kit, a player build; yes without it)')
-    ap.add_argument('--jobs', type=int, default=os.cpu_count() or 4)
+    ap.add_argument('--jobs', type=int, default=default_jobs(), help='compilers at once (default: one per CPU '
+                    'thread, on Linux fewer when the free memory is short)')
     ap.add_argument('--redo', choices=STEPS, help='run this step and the ones after it again')
     ap.add_argument('--stop-after', choices=STEPS, help='stop once this step is done')
     ap.add_argument('--progress-lines', action='store_true', help='also print "progress <0 to 1> <text>" lines, for '

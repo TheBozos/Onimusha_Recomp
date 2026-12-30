@@ -1,0 +1,8 @@
+{
+  "name": "Onimusha_Recomp",
+  "title": "Onimusha: Warlords",
+  "launcher": "onimusha-launcher",
+  "play": "game/play_onimusha.sh",
+  "icon": "source/launcher/onimusha.ico",
+  "engine_commit": "ef1eddf192093410ac4e11f72fc43aeb937e82d9"
+}
