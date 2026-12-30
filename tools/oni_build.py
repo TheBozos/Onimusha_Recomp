@@ -262,6 +262,8 @@ def runtime_dlls(exe, search_dirs):
 # ---- the build ----
 
 class Build:
+    linux_kit = None  # the AppImage's compiler set (kit/toolchain)
+
     def __init__(self, args):
         self.args = args
         self.out = os.path.abspath(args.out)
@@ -284,7 +286,6 @@ class Build:
         self.step = None
         self.kit = find_kit(args)
         self.ffmpeg_root = None
-        self.linux_kit = None  # the AppImage's compiler set (kit/toolchain)
         if self.kit:
             # The kit's parts unless the command line names others. A Linux kit has no compiler, the AppImage's has.
             bundled = os.path.join(self.kit, 'toolchain')
