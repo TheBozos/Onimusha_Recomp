@@ -131,6 +131,16 @@ what remains open.
 
 ## Screenshots
 
+**2026-12-30.** Release 0.6.0, an AppImage for the Steam Deck: it brings the compiler and every library the build needs, so
+nothing has to be installed. Its test builds prepared the game from the disc on an Arch Linux without a compiler or Python
+in 12 minutes, played it, and updated it (these pictures); nobody has tried it on a real Steam Deck yet. After an update, on
+Windows and Linux, Play now builds the game again before it starts.
+
+<p align="center">
+  <img src="docs/screenshots/2026-12-30-bozo-appimage-ready.png" width="400" alt="The launcher from the AppImage: Ready to play, the game prepared in 12:12">
+  <img src="docs/screenshots/2026-12-30-bozo-appimage-update.png" width="400" alt="The launcher after an update: Play rebuilds the game first, only what changed; saves and settings are kept">
+</p>
+
 **2026-12-03.** Release 0.5.0, Linux: the same launcher prepares the game with the system's compiler and Python (here in a fresh
 Ubuntu 24.04, stopped halfway and resumed) and the game plays at 60 frames a second on Mesa. A deterministic boot of
 6,000 frames and a story leg give reference records byte-identical to the Windows build's. RecompLauncher installs
