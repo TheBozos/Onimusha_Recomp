@@ -363,6 +363,55 @@ class LinuxBuildTests(unittest.TestCase):
             self.assertEqual(build.ffmpeg_root, str(kit / 'ffmpeg'))
             self.assertEqual(args.fetch_cache, str(kit / 'deps'))
 
+    @unittest.skipIf(sys.platform == 'win32', 'the AppImage is for Linux')
+    def test_a_linux_kit_with_a_compiler_uses_it_and_nothing_of_the_players(self):
+        with tempfile.TemporaryDirectory() as folder:
+            kit = Path(folder) / 'kit'
+            (kit / 'deps').mkdir(parents=True)
+            (kit / 'ffmpeg').mkdir()
+            (kit / 'toolchain' / 'bin').mkdir(parents=True)
+            (kit / 'toolchain' / oni_build.LINUX_KIT_CMAKE).write_text('')
+            (kit / 'kit_manifest.json').write_text('{"platform": "linux"}')
+            args = SimpleNamespace(out=str(Path(folder) / 'out'), game=None, toolchain=None, fetch_cache=None,
+                                   debug_info=None, kit=str(kit), no_kit=False, disc=None, engine=None)
+            with patch.dict(oni_build.os.environ, {'CXXFLAGS': '-O0', 'LD_PRELOAD': '', 'PKG_CONFIG_PATH': '/y'}):
+                build = oni_build.Build(args)
+            self.assertEqual(build.linux_kit, str(kit / 'toolchain'))
+            self.assertEqual(args.toolchain, build.linux_kit)
+            self.assertEqual(build.ffmpeg_root, str(kit / 'ffmpeg'))
+            for name in ('CXXFLAGS', 'LD_PRELOAD', 'PKG_CONFIG_PATH'):
+                self.assertNotIn(name, build.env)
+
+    @unittest.skipIf(sys.platform == 'win32', 'the AppImage is for Linux')
+    def test_play_starts_the_launcher_when_the_game_is_a_previous_versions(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / 'Jérôme Games'
+            (root / 'game').mkdir(parents=True)
+            (root / 'source').mkdir()
+            for path, text in (('game/onimusha', '#!/bin/sh\necho game "$@"\n'), ('onimusha-launcher', '#!/bin/sh\necho launcher\n'),
+                               ('game/play_onimusha.sh', oni_build.LINUX_PLAY % 'onimusha')):
+                (root / path).write_text(text)
+                (root / path).chmod(0o755)
+            play = lambda: subprocess.run([str(root / 'game/play_onimusha.sh'), '--x'], stdout=subprocess.PIPE,  # noqa: E731
+                                          universal_newlines=True, check=True).stdout
+            game = 'game --elf %s/game/oni.elf --iso %s/game/disc.iso --x\n' % (root, root)
+            self.assertEqual(play(), game)  # a developer's folder: no release.ini
+            (root / 'game/built_from.ini').write_text('# built\nversion = 1.0.0\ncommit = aaa\n')
+            (root / 'source/release.ini').write_text('version = 1.0.0\ncommit = aaa\n')
+            self.assertEqual(play(), game)
+            (root / 'source/release.ini').write_text('version = 1.1.0\ncommit = bbb\n')
+            self.assertEqual(play(), 'launcher\n')
+
+    def test_the_appimage_names_what_the_release_and_the_build_make(self):
+        with open(ROOT / 'tools/appimage.json', encoding='utf-8') as f:
+            port = json.load(f)
+        self.assertEqual(port['name'], make_release.NAME)
+        self.assertEqual(port['launcher'], make_release.LINUX_LAUNCHER)
+        self.assertEqual(port['play'], 'game/play_onimusha.sh')
+        self.assertIn("'play_onimusha.sh'", (ROOT / 'tools/oni_build.py').read_text(encoding='utf-8'))
+        self.assertTrue((ROOT / port['icon'].replace('source/', '', 1)).is_file())
+        self.assertRegex(port['engine_commit'], r'^[0-9a-f]{40}$')
+
     def test_the_linux_ffmpeg_is_configured_as_the_windows_one(self):
         win, linux = make_build_kit.FFMPEG_CONFIGURE, make_build_kit.FFMPEG_CONFIGURE_LINUX
         self.assertEqual(set(win) - set(linux), {'--target-os=mingw32', '--windres=windres', '--enable-w32threads'})

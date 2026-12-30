@@ -7,7 +7,8 @@
 //   Onimusha Launcher.exe (onimusha-launcher on Linux)
 //   source\   the Onimusha_Recomp code (tools\oni_build.py, BozoEngine\...)
 //   kit\      the build kit (kit\python\python.exe, the compiler...); on Linux kit_manifest.json, deps\
-//             and ffmpeg\ only, the system's python3 and compiler doing the rest
+//             and ffmpeg\ only, the system's python3 and compiler doing the rest, unless the release came as an
+//             AppImage (kit\toolchain\)
 //   build\    oni_build's work folder (made here)
 //   game\     the game folder the build stages (made here): onimusha.exe (onimusha on Linux), oni.elf (the prepared ELF), disc.iso
 // The player's settings: launcher.ini in the runner's user folder (%APPDATA%\Onimusha_Recomp,
@@ -439,7 +440,9 @@ struct App
 #ifdef _WIN32
         p.python = plat::str(r / L"kit" / L"python" / L"python.exe");
 #else
-        p.python = plat::findProgram("python3");
+        p.python = plat::str(r / L"kit" / L"toolchain" / L"bin" / L"python3"); // the AppImage's kit has all the build needs
+        if (!exists(p.python))
+            p.python = plat::findProgram("python3");
 #endif
         p.script = plat::str(r / L"source" / L"tools" / L"oni_build.py");
         p.buildOut = plat::str(r / L"build");

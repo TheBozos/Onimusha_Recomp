@@ -3,7 +3,8 @@
 #
 # The linux job makes Onimusha_Recomp-<version>-linux.tar.gz (folder Onimusha_Recomp_Bozo: the Linux launcher, the code,
 # the libraries' sources and the kit's FFmpeg built for Linux; make_release.py --linux) on the oldest supported Ubuntu,
-# so the launcher runs on older glibc. Then the build job makes the Windows zip and attaches both to the draft.
+# so the launcher runs on older glibc, and from it Onimusha_Recomp-<version>-x86_64.AppImage, which brings its compiler
+# (BozoEngine's tools/appimage). Then the build job makes the Windows zip and attaches them all to the draft.
 name: Release
 
 on:
@@ -114,13 +115,63 @@ jobs:
           grep -q "^version $VERSION$" "$t/self-check.txt"
           readelf -d "$app/onimusha-launcher" | grep NEEDED
 
-      - name: Keep the archive (the run's artifact; the build job attaches it to the draft)
+      # The same release with its own compiler, for systems that cannot install one (the Steam Deck).
+      - name: BozoEngine's AppImage tool, at the commit tools/appimage.json names
+        run: |
+          set -eu
+          commit=$(python -c 'import json; print(json.load(open("tools/appimage.json"))["engine_commit"])')
+          git init -q "$WORK/engine"
+          git -C "$WORK/engine" fetch -q --depth 1 https://github.com/TheBozos/BozoEngine "$commit"
+          git -C "$WORK/engine" checkout -q FETCH_HEAD
+          sudo apt-get install -y -q squashfs-tools
+          echo "TOOLSET=$(cat "$WORK"/engine/tools/appimage/packages.lock "$WORK"/engine/tools/appimage/toolset.sh "$WORK"/engine/tools/appimage/sources.lock | sha256sum | cut -c1-20)" >> "$GITHUB_ENV"
+
+      - name: Cache the AppImage's compiler set
+        uses: actions/cache@v4
+        with:
+          path: /var/tmp/bozo-appimage
+          key: oni-appimage-toolset-${{ env.TOOLSET }}
+
+      - name: Make the AppImage
+        run: |
+          set -eu
+          rel="$WORK/release"
+          name="Onimusha_Recomp-$VERSION-x86_64.AppImage"
+          "$WORK/engine/tools/appimage/toolset.sh" /var/tmp/bozo-appimage
+          python "$WORK/engine/tools/appimage/appimage.py" --release "$rel/Onimusha_Recomp-$VERSION-linux.tar.gz" \
+            --toolset /var/tmp/bozo-appimage --port tools/appimage.json --out "$rel" --sources
+          (cd "$rel" && sha256sum -c "$name.sha256" "$name-sources.tar.sha256")
+          t="$WORK/smoke/App Jérôme"
+          rm -rf "$t" && mkdir -p "$t/user"
+          cp "$rel/$name" "$t/"
+          export PS2X_USER_DIR="$t/user" APPIMAGE_EXTRACT_AND_RUN=1
+          "$t/$name" --version
+          "$t/$name" --self-check "$WORK/smoke/Jérôme Games/not_a_disc.iso" --report "$t/self-check.txt" || {
+            cat "$t/self-check.txt"; echo "::error::the AppImage's self-check failed"; exit 1; }
+          grep -q "^version $VERSION$" "$t/self-check.txt"
+          # Its compiler, from the unpacked folder and with nothing of the system's: C++, a library, the kit's FFmpeg (built
+          # with this system's compiler, so it must link with the older glibc), a program that runs.
+          app="$t/Onimusha_Recomp_Bozo"
+          kit="$app/kit/toolchain"
+          mkdir "$t/probe"
+          printf '#include <iostream>\n#include <X11/Xlib.h>\nextern "C" {\n#include <libavcodec/avcodec.h>\n}\nint main() { std::cout << "compiled " << __VERSION__ << std::endl; return !avcodec_find_decoder(AV_CODEC_ID_IPU); }\n' > "$t/probe/p.cpp"
+          printf 'cmake_minimum_required(VERSION 3.21)\nproject(p CXX)\nfind_package(PkgConfig REQUIRED)\npkg_check_modules(P REQUIRED x11 wayland-client egl libpipewire-0.3)\nadd_executable(p p.cpp)\ntarget_include_directories(p PRIVATE "${FF}/include")\ntarget_link_libraries(p PRIVATE "${FF}/lib/libavcodec.a" "${FF}/lib/libavutil.a")\n' > "$t/probe/CMakeLists.txt"
+          env -i PATH="$kit/bin" HOME="$t" "$kit/bin/cmake" -S "$t/probe" -B "$t/probe/b" -G Ninja -DFF="$app/kit/ffmpeg" \
+            -DCMAKE_TOOLCHAIN_FILE="$kit/bozo_toolchain.cmake" -DCMAKE_MAKE_PROGRAM="$kit/bin/ninja"
+          env -i PATH="$kit/bin" HOME="$t" "$kit/bin/cmake" --build "$t/probe/b"
+          "$t/probe/b/p"
+
+      - name: Keep the archives (the run's artifact; the build job attaches them to the draft)
         uses: actions/upload-artifact@v4
         with:
           name: Onimusha_Recomp-${{ env.VERSION }}-linux
           path: |
             ${{ runner.temp }}/oni/release/Onimusha_Recomp-${{ env.VERSION }}-linux.tar.gz
             ${{ runner.temp }}/oni/release/Onimusha_Recomp-${{ env.VERSION }}-linux.tar.gz.sha256
+            ${{ runner.temp }}/oni/release/Onimusha_Recomp-${{ env.VERSION }}-x86_64.AppImage
+            ${{ runner.temp }}/oni/release/Onimusha_Recomp-${{ env.VERSION }}-x86_64.AppImage.sha256
+            ${{ runner.temp }}/oni/release/Onimusha_Recomp-${{ env.VERSION }}-x86_64.AppImage-sources.tar
+            ${{ runner.temp }}/oni/release/Onimusha_Recomp-${{ env.VERSION }}-x86_64.AppImage-sources.tar.sha256
           if-no-files-found: error
           retention-days: 14
           compression-level: 0
@@ -279,6 +330,8 @@ jobs:
             ${{ runner.temp }}/oni/release/Onimusha_Recomp-${{ env.VERSION }}-bozo-sources.zip.sha256
             ${{ runner.temp }}/oni/release/Onimusha_Recomp-${{ env.VERSION }}-linux.tar.gz
             ${{ runner.temp }}/oni/release/Onimusha_Recomp-${{ env.VERSION }}-linux.tar.gz.sha256
+            ${{ runner.temp }}/oni/release/Onimusha_Recomp-${{ env.VERSION }}-x86_64.AppImage
+            ${{ runner.temp }}/oni/release/Onimusha_Recomp-${{ env.VERSION }}-x86_64.AppImage.sha256
             ${{ runner.temp }}/oni/release/RELEASE_NOTES.md
           if-no-files-found: error
           retention-days: 14
