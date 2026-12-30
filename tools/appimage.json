@@ -4,5 +4,5 @@
   "launcher": "onimusha-launcher",
   "play": "game/play_onimusha.sh",
   "icon": "source/launcher/onimusha.ico",
-  "engine_commit": "7288dd4ce16c572b2ef7b60898e51aec1a379be5"
+  "engine_commit": "75489139ff0d7af7507f8e3fbbec667fae245148"
 }
